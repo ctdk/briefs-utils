@@ -25,7 +25,7 @@ VERSION:
    v0.9.7
 
 DESCRIPTION:
-   Create a new BrieFS filesystem on DEVICE.  BrieFS is an extents-and-tries Linux filesystem.  mkfs.briefs writes the on-disk v0.9.0 format: a packed directory-trie layout, a B+ tree extent index for files with more than eight extents, and a user_flags inode field exposing chattr/lsattr flags (sync, dirsync, immutable, append-only, nodump, noatime).
+   Create a new BrieFS filesystem on DEVICE.  BrieFS is an extents-and-tries Linux filesystem.  mkfs.briefs writes the on-disk v0.9.0 format: a packed directory-trie layout, a B+ tree extent index for files with more than eight extents, and a user_flags inode field exposing chattr/lsattr flags (sync, dirsync, immutable, append-only, nodump, noatime). The on-disk format includes a per-inode snapshot sequence stamp (in the reserved tail of the 512-byte inode image) that orders journal-record replay against inode-table slots; mkfs zeroes it, which replay treats as unversioned/always-apply.
 
 GLOBAL OPTIONS:
    --size int, -s int          filesystem size in blocks (default: 0)
