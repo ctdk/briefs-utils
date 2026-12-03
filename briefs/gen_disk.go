@@ -709,7 +709,10 @@ func (s *SuperblockLayout) MarshalBinary() ([]byte, error) {
 		binary.LittleEndian.PutUint64(data[pos:], s.ReservedJournal[i]); pos += 8
 	}
 	copy(data[pos:], s.Label[:]); pos += 64
-	copy(data[pos:], s.Reserved[:]); pos += 648
+	binary.LittleEndian.PutUint64(data[pos:], s.DataRegionStart); pos += 8
+	binary.LittleEndian.PutUint64(data[pos:], s.InodeTableOffset2); pos += 8
+	binary.LittleEndian.PutUint64(data[pos:], s.ResizeSeq); pos += 8
+	copy(data[pos:], s.Reserved[:]); pos += BrieFSSuperReserved
 	return data, nil
 }
 
@@ -757,7 +760,10 @@ func (s *SuperblockLayout) UnmarshalBinary(data []byte) error {
 		s.ReservedJournal[i] = binary.LittleEndian.Uint64(data[pos:]); pos += 8
 	}
 	copy(s.Label[:], data[pos:pos+64]); pos += 64
-	copy(s.Reserved[:], data[pos:pos+648]); pos += 648
+	s.DataRegionStart = binary.LittleEndian.Uint64(data[pos:]); pos += 8
+	s.InodeTableOffset2 = binary.LittleEndian.Uint64(data[pos:]); pos += 8
+	s.ResizeSeq = binary.LittleEndian.Uint64(data[pos:]); pos += 8
+	copy(s.Reserved[:], data[pos:pos+BrieFSSuperReserved]); pos += BrieFSSuperReserved
 	return nil
 }
 

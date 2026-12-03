@@ -294,7 +294,14 @@ func Mount(imagePath string, opts MountOptions) error {
 		return fmt.Errorf("open inode allocator: %w", err)
 	}
 
-	dataRegionStart := sb.TrieNodePoolStart + sb.TrieNodePoolSize
+	// Data region base: explicit on resized volumes
+	// (FeatureIncompatDataStart), derived from the allocator pool
+	// position otherwise.  The shared helper keeps kernel/FUSE in
+	// lockstep with the kernel's briefs_data_region_start; the old
+	// local derivation used TrieNodePoolSize, which coincides with
+	// TrieBlocksUsed on every mkfs image but diverges the moment a
+	// resize tool rewrites either field.
+	dataRegionStart := briefs.DataRegionStart(sb)
 
 	bfs := &BrieFS{
 		dev:             dev,

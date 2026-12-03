@@ -62,6 +62,14 @@ type SuperblockLayout struct {
 	// utf8, null padded
 	Label [BrieFSVolLabelLen]byte
 
+	// Resize-extension fields (kernel briefs_format.h; zero on all
+	// pre-resize images).  data_region_start 0 = derive as
+	// trie_node_pool_start + trie_blocks_used; inode_table_offset2 0 =
+	// single-arm inode table.  Both are gated by feature_incompat bits.
+	DataRegionStart   uint64 // offset 376
+	InodeTableOffset2 uint64 // offset 384
+	ResizeSeq         uint64 // offset 392
+
 	Reserved [BrieFSSuperReserved]uint8
 }
 
@@ -134,9 +142,34 @@ func (sb *Superblock) MarshalBinary() []byte {
 func InodeLocation(sb *SuperblockLayout, ino uint64) (block, off uint64) {
 	inodesPerBlock := sb.BlockSize / sb.InodeSize
 	idx := ino - 1
-	block = sb.InodeTableOffset + idx/inodesPerBlock
+	// Two-arm layout (kernel briefs_inode_table_block, resize-tool-plan.md):
+	// region 1 (inos 1..S) at InodeTableOffset up to EATOffset; when
+	// InodeTableOffset2 is set (FeatureIncompatITable2, the resize
+	// tool's inode-map extension), inos beyond S live at the second
+	// region -- existing inodes keep their addresses, so NFS
+	// generation-based handles stay valid.  Zero InodeTableOffset2 =
+	// the original single-arm layout.
+	if sb.InodeTableOffset2 != 0 && idx >= (sb.EATOffset-sb.InodeTableOffset)*inodesPerBlock {
+		idx2 := idx - (sb.EATOffset-sb.InodeTableOffset)*inodesPerBlock
+		block = sb.InodeTableOffset2 + idx2/inodesPerBlock
+	} else {
+		block = sb.InodeTableOffset + idx/inodesPerBlock
+	}
 	off = (idx % inodesPerBlock) * sb.InodeSize
 	return
+}
+
+// DataRegionStart returns the absolute block of data-relative block 0.
+// Derived from the allocator pool position for every pre-resize image
+// (TrieNodePoolStart + TrieBlocksUsed); a resized volume carries an
+// explicit DataRegionStart gated by FeatureIncompatDataStart, because
+// the resize tool rebuilds the pool elsewhere and the derived value
+// would move. Mirrors the kernel's briefs_data_region_start.
+func DataRegionStart(sb *SuperblockLayout) uint64 {
+	if sb.DataRegionStart != 0 {
+		return sb.DataRegionStart
+	}
+	return sb.TrieNodePoolStart + sb.TrieBlocksUsed
 }
 
 // ReadSuperblock reads and parses the superblock from an io.ReaderAt.
@@ -159,8 +192,26 @@ func ReadSuperblock(r io.ReaderAt, blockSize uint64) (*SuperblockLayout, error) 
 	if sb.FeatIncompat&FeatureIncompatBtree == 0 {
 		return nil, fmt.Errorf("image is not B-tree formatted (feature_incompat 0x%016X)", sb.FeatIncompat)
 	}
-	if sb.FeatIncompat&^FeatureIncompatBtree != 0 {
-		return nil, fmt.Errorf("unknown incompatible feature bits 0x%016X", sb.FeatIncompat&^FeatureIncompatBtree)
+	// Feature gate (clean break).  BTREE is the v0.9.0 base; the
+	// resize-campaign bits are understood by this tree
+	// (resize-tool-plan.md) and each is set together with its explicit
+	// superblock field -- a bit without its field, or a field without
+	// its bit, is a torn resize and is refused.
+	knownBits := FeatureIncompatBtree | FeatureIncompatDataStart | FeatureIncompatITable2
+	if sb.FeatIncompat&^knownBits != 0 {
+		return nil, fmt.Errorf("unknown incompatible feature bits 0x%016X", sb.FeatIncompat&^knownBits)
+	}
+	if sb.FeatIncompat&FeatureIncompatDataStart != 0 && sb.DataRegionStart == 0 {
+		return nil, fmt.Errorf("DATA_START bit set but data_region_start is 0")
+	}
+	if sb.FeatIncompat&FeatureIncompatDataStart == 0 && sb.DataRegionStart != 0 {
+		return nil, fmt.Errorf("data_region_start set without the DATA_START bit")
+	}
+	if sb.FeatIncompat&FeatureIncompatITable2 != 0 && sb.InodeTableOffset2 == 0 {
+		return nil, fmt.Errorf("ITABLE2 bit set but inode_table_offset2 is 0")
+	}
+	if sb.FeatIncompat&FeatureIncompatITable2 == 0 && sb.InodeTableOffset2 != 0 {
+		return nil, fmt.Errorf("inode_table_offset2 set without the ITABLE2 bit")
 	}
 	return sb, nil
 }
