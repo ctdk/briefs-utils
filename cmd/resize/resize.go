@@ -32,17 +32,37 @@ import (
 
 	"github.com/ctdk/briefs-utils/briefs"
 	"github.com/ctdk/briefs-utils/device"
+	"github.com/ctdk/briefs-utils/manpage"
 	"github.com/urfave/cli/v3"
 )
-
-var version = "0.1.0"
 
 func main() {
 	cmd := &cli.Command{
 		Name:    "resize.briefs",
 		Usage:   "grow a BrieFS volume offline (see manpage for the crash-atomicity contract)",
-		Version: version,
+		Version: briefs.VersionStr,
 		UsageText: "resize.briefs [global options] DEVICE",
+		Description: "Grow a BrieFS volume offline.  The tool relocates the " +
+			"journal to the new tail, rebuilds the allocator pool in the freed " +
+			"space, and appends the old journal region plus the new space to " +
+			"the data region -- the data region start never moves.  With " +
+			"--inodes it also extends the inode map: the inode bitmap " +
+			"pyramid is rebuilt with the new capacity and the inodes beyond " +
+			"region 1 land in a second, zeroed table region " +
+			"(inode_table_offset2, the ITABLE2 incompat bit) so existing " +
+			"inodes keep their addresses.  The resize is crash-atomic at the " +
+			"superblock flip: an interruption before the flip leaves the " +
+			"old layout fully valid; after it the new layout is durable.  " +
+			"Shrinking is not supported.",
+		Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {
+			if c.Bool("generate-man-page") {
+				return ctx, nil
+			}
+			if c.Args().Len() != 1 {
+				return ctx, fmt.Errorf("missing required argument: DEVICE")
+			}
+			return ctx, nil
+		},
 		Flags: []cli.Flag{
 			&cli.Uint64Flag{
 				Name:  "size",
@@ -73,6 +93,11 @@ func main() {
 				Name:  "stats",
 				Usage:  "print verbose block accounting",
 			},
+			&cli.BoolFlag{
+				Name:   "generate-man-page",
+				Hidden: true,
+				Usage:  "write the section-8 man page to man/man8/resize.briefs.8 and exit",
+			},
 		},
 		Action: run,
 	}
@@ -83,6 +108,14 @@ func main() {
 }
 
 func run(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Bool("generate-man-page") {
+		wrote, err := manpage.Generate(cmd, "man/man8")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "wrote %s\n", wrote)
+		return nil
+	}
 	if cmd.Args().Len() != 1 {
 		return fmt.Errorf("exactly one DEVICE argument required")
 	}

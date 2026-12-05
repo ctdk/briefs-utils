@@ -3,7 +3,7 @@ BrieFS Utils
 
 ![The briefs-utils logo - a pelican wearing briefs (aka The Pelican's Briefs), but holding a hammer.](images/briefs-utils-logo-1.png)
 
-The filesystem utils for BrieFS (`mkfs.briefs`, `fsck.briefs`, `fuse.briefs`).
+The filesystem utils for BrieFS (`mkfs.briefs`, `fsck.briefs`, `fuse.briefs`, `resize.briefs`).
 
 mkfs.briefs
 -----------
@@ -84,6 +84,25 @@ GLOBAL OPTIONS:
    --help, -h                show help
    --version, -v             print the version
 ```
+
+resize.briefs
+-------------
+
+An offline grow tool for BrieFS volumes: `resize.briefs [options] DEVICE`
+grows a volume in place, either to fill the device (`--size`, default) or to
+an explicit size, and with `--inodes N` also extends the volume's inode
+capacity. The on-disk mechanics: the journal relocates to the new tail, the
+allocator pool is rebuilt in the freed space (the old journal region plus the
+new device space become data blocks — the data region start never moves, so
+every extent stays valid), and with `--inodes` the inode bitmap pyramid is
+rebuilt at the new capacity while the inodes beyond the first table region
+land in a second, zeroed table region (`inode_table_offset2`, gated by an
+incompat bit), so existing inode numbers — and NFS generation-based file
+handles — stay valid. The resize is crash-atomic at the superblock flip: an
+interruption before the flip leaves the old layout fully valid (the arena
+writes are invisible to the old bounds), after it the new layout is durable.
+Shrinking is not supported; a mounted or non-cleanly-unmounted volume is
+refused. See `man resize.briefs` for the full contract.
 
 fuse.briefs
 -----------
