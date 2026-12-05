@@ -192,26 +192,35 @@ func ReadSuperblock(r io.ReaderAt, blockSize uint64) (*SuperblockLayout, error) 
 	if sb.FeatIncompat&FeatureIncompatBtree == 0 {
 		return nil, fmt.Errorf("image is not B-tree formatted (feature_incompat 0x%016X)", sb.FeatIncompat)
 	}
-	// Feature gate (clean break).  BTREE is the v0.9.0 base; the
-	// resize-campaign bits are understood by this tree
-	// (resize-tool-plan.md) and each is set together with its explicit
-	// superblock field -- a bit without its field, or a field without
-	// its bit, is a torn resize and is refused.
-	knownBits := FeatureIncompatBtree | FeatureIncompatDataStart | FeatureIncompatITable2
-	if sb.FeatIncompat&^knownBits != 0 {
-		return nil, fmt.Errorf("unknown incompatible feature bits 0x%016X", sb.FeatIncompat&^knownBits)
-	}
-	if sb.FeatIncompat&FeatureIncompatDataStart != 0 && sb.DataRegionStart == 0 {
-		return nil, fmt.Errorf("DATA_START bit set but data_region_start is 0")
-	}
-	if sb.FeatIncompat&FeatureIncompatDataStart == 0 && sb.DataRegionStart != 0 {
-		return nil, fmt.Errorf("data_region_start set without the DATA_START bit")
-	}
-	if sb.FeatIncompat&FeatureIncompatITable2 != 0 && sb.InodeTableOffset2 == 0 {
-		return nil, fmt.Errorf("ITABLE2 bit set but inode_table_offset2 is 0")
-	}
-	if sb.FeatIncompat&FeatureIncompatITable2 == 0 && sb.InodeTableOffset2 != 0 {
-		return nil, fmt.Errorf("inode_table_offset2 set without the ITABLE2 bit")
+	if err := sb.ValidateResizeFields(); err != nil {
+		return nil, err
 	}
 	return sb, nil
+}
+
+// ValidateResizeFields enforces the resize-campaign feature-field
+// pairing on an already-unmarshaled layout: every understood
+// feature_incompat bit must carry its explicit superblock field, and
+// every field must carry its bit -- a bit without its field or a field
+// without its bit is a torn resize.  Shared by ReadSuperblock (the
+// mount-side gate) and the resize tool (its flipped superblock must
+// pass the same gate before it is written).
+func (sb *SuperblockLayout) ValidateResizeFields() error {
+	knownBits := FeatureIncompatBtree | FeatureIncompatDataStart | FeatureIncompatITable2
+	if sb.FeatIncompat&^knownBits != 0 {
+		return fmt.Errorf("unknown incompatible feature bits 0x%016X", sb.FeatIncompat&^knownBits)
+	}
+	if sb.FeatIncompat&FeatureIncompatDataStart != 0 && sb.DataRegionStart == 0 {
+		return fmt.Errorf("DATA_START bit set but data_region_start is 0")
+	}
+	if sb.FeatIncompat&FeatureIncompatDataStart == 0 && sb.DataRegionStart != 0 {
+		return fmt.Errorf("data_region_start set without the DATA_START bit")
+	}
+	if sb.FeatIncompat&FeatureIncompatITable2 != 0 && sb.InodeTableOffset2 == 0 {
+		return fmt.Errorf("ITABLE2 bit set but inode_table_offset2 is 0")
+	}
+	if sb.FeatIncompat&FeatureIncompatITable2 == 0 && sb.InodeTableOffset2 != 0 {
+		return fmt.Errorf("inode_table_offset2 set without the ITABLE2 bit")
+	}
+	return nil
 }
