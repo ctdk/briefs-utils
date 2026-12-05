@@ -259,6 +259,8 @@ func main() {
 					sb.JournalOffset, sb.JournalBlocks, sb.TotalBlocks)
 			}
 
+			validateResizeLayout(fs, sb)
+
 			totalInodes := runVerificationPass(fs, blockSize, sb.InodeSize)
 
 			// 7. Repair / optimization phase
@@ -336,5 +338,63 @@ func main() {
 	if err := app.Run(context.Background(), os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+// validateResizeLayout checks the resize-campaign superblock fields
+// (resize-tool-plan.md section 4).  The bit/field pairing itself is
+// enforced by briefs.ReadSuperblock's gate; this pass validates the
+// geometry the flip computed, so a torn or hand-edited resize fails
+// loudly instead of producing confusing downstream errors:
+//
+//   - DATA_START: the explicit data region base must sit past the
+//     front metadata (the kernel mount gate's range) and the data
+//     region must not run under the relocated journal.
+//   - ITABLE2: region 1's derived capacity must be sane, the pyramid
+//     must actually hold MORE inodes than region 1 (a second region
+//     with nothing in it means the flip's free-inode arithmetic was
+//     wrong), and the second table region must sit inside the volume
+//     without touching the journal.
+func validateResizeLayout(fs *fsckState, sb *briefs.SuperblockLayout) {
+	D := briefs.DataRegionStart(sb)
+
+	if sb.FeatIncompat&briefs.FeatureIncompatDataStart != 0 {
+		if D < sb.EATOffset || D >= sb.TotalBlocks {
+			fs.errorf("resize: explicit data_region_start %d outside [EAT %d, total %d)",
+				D, sb.EATOffset, sb.TotalBlocks)
+		}
+		if D+sb.DataBlocks > sb.JournalOffset {
+			fs.errorf("resize: data region (start %d + %d blocks) overlaps the journal at %d",
+				D, sb.DataBlocks, sb.JournalOffset)
+		}
+	}
+
+	if sb.FeatIncompat&briefs.FeatureIncompatITable2 != 0 {
+		ipb := sb.BlockSize / sb.InodeSize
+		if sb.EATOffset <= sb.InodeTableOffset {
+			fs.errorf("resize: region 1 capacity derivation is inverted (EAT %d <= table %d)",
+				sb.EATOffset, sb.InodeTableOffset)
+			return
+		}
+		region1 := (sb.EATOffset - sb.InodeTableOffset) * ipb
+		pool := fs.allocatorPool(sb.InodeBMOffset)
+		if pool.err != nil {
+			// The scan reports the unreadable pool separately.
+			return
+		}
+		if pool.hdr.BlockCount <= region1 {
+			fs.errorf("resize: ITABLE2 bit set but the inode pyramid holds %d inodes, region 1 alone holds %d -- nothing lives in region 2",
+				pool.hdr.BlockCount, region1)
+			return
+		}
+		region2Blocks := (pool.hdr.BlockCount - region1 + ipb - 1) / ipb
+		if sb.InodeTableOffset2 < D {
+			fs.errorf("resize: inode table region 2 (block %d) sits below the data region start %d",
+				sb.InodeTableOffset2, D)
+		}
+		if sb.InodeTableOffset2+region2Blocks > sb.JournalOffset {
+			fs.errorf("resize: inode table region 2 (block %d + %d) overlaps the journal at %d",
+				sb.InodeTableOffset2, region2Blocks, sb.JournalOffset)
+		}
 	}
 }

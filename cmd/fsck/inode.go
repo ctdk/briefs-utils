@@ -157,6 +157,21 @@ func verifyInodeTable(fs *fsckState, inodeTableBlock, inodeTableBlocks, blockSiz
 		// Skip slots the inode bitmap marks free.  "allocated" is
 		// bit clear in the L2 word.
 		if haveBitmap && !briefs.AllocIsAllocated(pool.l2, pool.hdr.BlockCount, ino-1) {
+			// The 467 phantom-iget check, extended to region 2: the
+			// resize tool zeroes every new slot before the flip and
+			// the kernel's free path zeroes freed slots, so a FREE
+			// slot in the second table region holding a plausible
+			// magic is a torn flip or post-resize corruption -- the
+			// kernel's allocation pre-check would read it as a
+			// phantom inode.  Region 1 is exempt: its free slots may
+			// legitimately retain a reused device's stale bytes (mkfs
+			// stopped pre-zeroing the table; see the long comment
+			// above).
+			if fs.sb.InodeTableOffset2 != 0 && block >= fs.sb.InodeTableOffset2 &&
+				binary.LittleEndian.Uint64(buf[offset+8:]) == briefs.MagicInode {
+				fs.errorf("ino %d: free slot in inode table region 2 holds a valid inode magic (torn resize or corruption)",
+					ino)
+			}
 			ino++
 			continue
 		}
