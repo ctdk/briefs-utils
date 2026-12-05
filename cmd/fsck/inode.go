@@ -129,103 +129,116 @@ func verifyInodeTable(fs *fsckState, inodeTableBlock, inodeTableBlocks, blockSiz
 	// above.
 	badAllocated := 0
 
-	for bi := uint64(0); bi < inodeTableBlocks; bi++ {
-		buf := make([]byte, blockSize)
-		if _, err := fs.file.ReadAt(buf, int64((inodeTableBlock+bi)*blockSize)); err != nil {
-			fs.errorf("read inode table block %d: %v", inodeTableBlock+bi, err)
-			ino += inodesPerBlock
+	// Two-arm table addressing (kernel briefs_inode_table_block, the
+	// resize tool's mode I): inos below region 1's capacity live at
+	// inode_table_offset; beyond it (inode_table_offset2, the
+	// FeatureIncompatITable2 resize extension) in the second region.
+	// The scan resolves every ino through the shared
+	// briefs.InodeLocation instead of walking linearly from the table
+	// start -- a linear walk reads past region 1 into the data region
+	// on a resized volume and flags valid inodes as "no valid magic".
+	var buf []byte
+	var bufBlock uint64
+	haveBuf := false
+	for ino <= pool.hdr.BlockCount && ino-1 < inodeTableBlocks*inodesPerBlock {
+		block, offset := briefs.InodeLocation(fs.sb, ino)
+		if !haveBuf || block != bufBlock {
+			buf = make([]byte, blockSize)
+			if _, err := fs.file.ReadAt(buf, int64(block*blockSize)); err != nil {
+				fs.errorf("read inode table block %d: %v", block, err)
+				ino++
+				haveBuf = false
+				continue
+			}
+			bufBlock = block
+			haveBuf = true
+		}
+
+		// Skip slots the inode bitmap marks free.  "allocated" is
+		// bit clear in the L2 word.
+		if haveBitmap && !briefs.AllocIsAllocated(pool.l2, pool.hdr.BlockCount, ino-1) {
+			ino++
 			continue
 		}
 
-		for j := uint64(0); j < inodesPerBlock; j++ {
-			offset := j * inodeSize
-
-			// Skip slots the inode bitmap marks free.  "allocated" is
-			// bit clear in the L2 word.
-			if haveBitmap && !briefs.AllocIsAllocated(pool.l2, pool.hdr.BlockCount, ino-1) {
-				ino++
-				continue
-			}
-
-			magic := binary.LittleEndian.Uint64(buf[offset+8:])
-			if magic == 0 {
-				// Bitmap-allocated but never written: a bitmap/table
-				// mismatch (the cross-ref check folded in here).
-				if haveBitmap {
-					fs.reportLimited(&badAllocated, 20, fs.errorf,
-						"(more inode bitmap/table mismatch errors suppressed)",
-						"ino %d: bitmap says allocated but inode has no valid magic (0x%016X)", ino, magic)
-				}
-				ino++
-				continue
-			}
-			if haveBitmap && magic != briefs.MagicInode {
-				// Wrong-magic allocated slot: verifyInode reports it below
-				// as a structural error.  Count it here too so the
-				// cross-ref summary stays silent, as it did when this
-				// check ran as a second full inode-table read.
-				badAllocated++
-			}
-
-			totalInodes++
-			in, err := verifyInode(buf, ino, offset, inodeSize)
-			if err != nil {
-				fs.errorf("%v", err)
-			}
-			if in != nil {
-				// Even if verifyInode returned warnings (xattr, etc.),
-				// we still record the inode data for cross-referencing.
-				fs.inodes[ino] = in
-
-				// Collect extents for the block cross-reference and the
-				// overlap pass, and verify the B+ tree's deep structure
-				// (separator ordering, child level, cross-leaf ordering,
-				// extent count) in the same walk. Populates
-				// failedBtreeInos on structural faults.
-				collectInodeExtents(fs, ino, in, blockSize)
-
-				// Validate the external xattr block (if any) and record it
-				// in fs.usedBlocks for the allocator cross-reference.
-				verifyXattrBlock(fs, ino, in, blockSize)
-
-				// Collect trie root for directory trie walking.  A directory
-				// with DirTrieRoot == 0 is an empty directory whose trie root
-				// was freed by collapse (the kernel's briefs_trie_remove frees
-				// the root to 0 when the last entry is removed) or a directory
-				// that never held entries; both are valid, so skip it rather
-				// than flagging an error.  The link-count cross-reference still
-				// catches a directory that claims subdirs it no longer has.
-				if in.IsDir() && in.DirTrieRoot != 0 {
-					fs.dirs = append(fs.dirs, dirInfo{ino: ino, trieRoot: in.DirTrieRoot})
-					fs.usedBlocks.mark(briefs.TrieRefBlock(in.DirTrieRoot))
-				}
-
-				// File with zero size but extents
-				if in.IsFile() && in.FileSize == 0 && in.NumExtentsTotal > 0 {
-					fs.warnf("ino %d: file with zero size but %d extents", ino, in.NumExtentsTotal)
-				}
-				// Non-inline file with non-zero size but no extents
-				if in.IsFile() && in.FileSize > 0 && in.NumExtentsTotal == 0 && in.Flags&briefs.InodeFlagInlineData == 0 {
-					fs.warnf("ino %d: file with size %d but no extents (not inline)", ino, in.FileSize)
-				}
-				// Unknown user_flags bits: the kernel stores the UAPI FS_*_FL
-				// values verbatim and masks writes to BRIEFS_USER_FLAG_ALL
-				// (briefs.h:391), so bits outside that mask cannot have been
-				// written by the kernel. A later chattr would silently drop
-				// them; report them so the divergence is visible.
-				if unknown := in.UserFlags &^ briefs.UserFlagAll; unknown != 0 {
-					fs.warnf("ino %d: user_flags 0x%08X has unknown bits 0x%08X", ino, in.UserFlags, unknown)
-				}
-				// Generation must fit a u32: the kernel stamps
-				// get_random_u32() and reads i_generation back as (u32),
-				// so upper bits would be silently truncated — weakening the
-				// NFS file-handle check and the 536 replay guard.
-				if in.Generation > 0xFFFFFFFF {
-					fs.warnf("ino %d: generation %d does not fit the kernel's 32-bit i_generation", ino, in.Generation)
-				}
+		magic := binary.LittleEndian.Uint64(buf[offset+8:])
+		if magic == 0 {
+			// Bitmap-allocated but never written: a bitmap/table
+			// mismatch (the cross-ref check folded in here).
+			if haveBitmap {
+				fs.reportLimited(&badAllocated, 20, fs.errorf,
+					"(more inode bitmap/table mismatch errors suppressed)",
+					"ino %d: bitmap says allocated but inode has no valid magic (0x%016X)", ino, magic)
 			}
 			ino++
+			continue
 		}
+		if haveBitmap && magic != briefs.MagicInode {
+			// Wrong-magic allocated slot: verifyInode reports it below
+			// as a structural error.  Count it here too so the
+			// cross-ref summary stays silent, as it did when this
+			// check ran as a second full inode-table read.
+			badAllocated++
+		}
+
+		totalInodes++
+		in, err := verifyInode(buf, ino, offset, inodeSize)
+		if err != nil {
+			fs.errorf("%v", err)
+		}
+		if in != nil {
+			// Even if verifyInode returned warnings (xattr, etc.),
+			// we still record the inode data for cross-referencing.
+			fs.inodes[ino] = in
+
+			// Collect extents for the block cross-reference and the
+			// overlap pass, and verify the B+ tree's deep structure
+			// (separator ordering, child level, cross-leaf ordering,
+			// extent count) in the same walk. Populates
+			// failedBtreeInos on structural faults.
+			collectInodeExtents(fs, ino, in, blockSize)
+
+			// Validate the external xattr block (if any) and record it
+			// in fs.usedBlocks for the allocator cross-reference.
+			verifyXattrBlock(fs, ino, in, blockSize)
+
+			// Collect trie root for directory trie walking.  A directory
+			// with DirTrieRoot == 0 is an empty directory whose trie root
+			// was freed by collapse (the kernel's briefs_trie_remove frees
+			// the root to 0 when the last entry is removed) or a directory
+			// that never held entries; both are valid, so skip it rather
+			// than flagging an error.  The link-count cross-reference still
+			// catches a directory that claims subdirs it no longer has.
+			if in.IsDir() && in.DirTrieRoot != 0 {
+				fs.dirs = append(fs.dirs, dirInfo{ino: ino, trieRoot: in.DirTrieRoot})
+				fs.usedBlocks.mark(briefs.TrieRefBlock(in.DirTrieRoot))
+			}
+
+			// File with zero size but extents
+			if in.IsFile() && in.FileSize == 0 && in.NumExtentsTotal > 0 {
+				fs.warnf("ino %d: file with zero size but %d extents", ino, in.NumExtentsTotal)
+			}
+			// Non-inline file with non-zero size but no extents
+			if in.IsFile() && in.FileSize > 0 && in.NumExtentsTotal == 0 && in.Flags&briefs.InodeFlagInlineData == 0 {
+				fs.warnf("ino %d: file with size %d but no extents (not inline)", ino, in.FileSize)
+			}
+			// Unknown user_flags bits: the kernel stores the UAPI FS_*_FL
+			// values verbatim and masks writes to BRIEFS_USER_FLAG_ALL
+			// (briefs.h:391), so bits outside that mask cannot have been
+			// written by the kernel. A later chattr would silently drop
+			// them; report them so the divergence is visible.
+			if unknown := in.UserFlags &^ briefs.UserFlagAll; unknown != 0 {
+				fs.warnf("ino %d: user_flags 0x%08X has unknown bits 0x%08X", ino, in.UserFlags, unknown)
+			}
+			// Generation must fit a u32: the kernel stamps
+			// get_random_u32() and reads i_generation back as (u32),
+			// so upper bits would be silently truncated — weakening the
+			// NFS file-handle check and the 536 replay guard.
+			if in.Generation > 0xFFFFFFFF {
+				fs.warnf("ino %d: generation %d does not fit the kernel's 32-bit i_generation", ino, in.Generation)
+			}
+		}
+		ino++
 	}
 
 	// The inode bitmap cross-reference, folded into this scan: the scan

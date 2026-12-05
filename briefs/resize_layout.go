@@ -12,6 +12,21 @@
 // rebuilds the allocator pool at the top of the arena abutting the new
 // journal, and relocates the journal to the new tail.  The old pool
 // region becomes dead space (never repurposed: it lies below D).
+//
+// Mode I (inode-map extension): the inode PYRAMID relocates freely
+// (nothing references into it -- a rebuilt, bigger pyramid at a new
+// location is a pure superblock pointer flip), but the inode TABLE is
+// absolutely addressed by formula: region 1 stays put, and the new
+// inodes live in a SECOND table region in the arena
+// (inode_table_offset2, gated by FeatureIncompatITable2 -- the
+// two-arm InodeLocation of Phase 0 maps inos beyond region 1's
+// capacity there, so existing inodes keep their addresses and NFS
+// generation-based handles stay valid).  New table slots MUST be
+// zeroed: the magic pre-check (the generic/467 phantom-iget fix)
+// reads whatever is on the grown blocks, and stale bytes with a
+// plausible magic are phantom inodes.  Mode I needs free space on the
+// device -- the arena hosts the new table and pyramid; there is no
+// room on a same-size volume.
 package briefs
 
 import "fmt"
@@ -62,16 +77,54 @@ type ResizeLayout struct {
 
 	// ResizeSeq: the bumped completed-resize counter.
 	ResizeSeq uint64
+
+	// Mode I (inode-map extension).  Zero when not requested.
+	//
+	// OldInodeCount / NewInodeCount: the inode capacity before and
+	// after (the inode pyramid's block_count; region 1's capacity is
+	// derived as (EATOffset - InodeTableOffset) * inodes_per_block).
+	OldInodeCount uint64
+	NewInodeCount uint64
+
+	// Region1Inodes: the capacity of the first table region; inos
+	// beyond it map to the second.
+	Region1Inodes uint64
+
+	// NewInodePyramidStart / NewInodePyramidBlocks: the rebuilt inode
+	// bitmap pyramid (carried used bits, new capacity) in the arena.
+	NewInodePyramidStart uint64
+	NewInodePyramidBlocks uint64
+
+	// NewITable2Start / NewITable2Blocks: the second inode-table
+	// region, zeroed by the caller (the 467 phantom-iget rule).
+	NewITable2Start  uint64
+	NewITable2Blocks uint64
+
+	// NewFreeInodes: the flipped sb's free-inode count (old free +
+	// the new capacity minus the old).
+	NewFreeInodes uint64
 }
 
-// ComputeResizeLayout computes the grow-mode target for @sb resized to
-// @newTotalBlocks (in blocks, must be block-aligned caller-side).
-// @journalBlocks is kept as the journal's size (64 on every image to
-// date).  The pool size depends on the data size, which depends on the
-// extension, which depends on the pool size -- a fixed point that
-// converges in a handful of passes (the pool grows by a few blocks when
-// the data grows by the arena's size).
+// ComputeResizeLayout computes the grow-mode-G-only target (no inode
+// extension); see ComputeResizeLayoutInodes for the full form.
 func ComputeResizeLayout(sb *SuperblockLayout, newTotalBlocks, journalBlocks uint64) (*ResizeLayout, error) {
+	return ComputeResizeLayoutInodes(sb, newTotalBlocks, journalBlocks, 0)
+}
+
+// ComputeResizeLayoutInodes computes the resize target for @sb at
+// @newTotalBlocks with an inode capacity of @newInodeCount (0 = leave
+// the inode map unchanged).  @journalBlocks is kept (64 on every image
+// to date).  The pool size depends on the data size, which depends on
+// the extension, which depends on the pool size -- a fixed point that
+// converges in a handful of passes; the mode-I regions (second table,
+// inode pyramid) depend only on the inode target and are fixed inputs
+// to it.
+//
+// Arena layout, from the new tail down: journal | data pool' | inode
+// pyramid' | itable2 | data extension.  The pool keeps its mkfs
+// position convention (abutting the journal); the I regions sit below
+// it; the data extension fills the rest down to the current data end.
+func ComputeResizeLayoutInodes(sb *SuperblockLayout, newTotalBlocks, journalBlocks, newInodeCount uint64) (*ResizeLayout, error) {
 	if journalBlocks == 0 {
 		return nil, fmt.Errorf("journal_blocks must be nonzero")
 	}
@@ -84,7 +137,7 @@ func ComputeResizeLayout(sb *SuperblockLayout, newTotalBlocks, journalBlocks uin
 		return nil, fmt.Errorf("shrinking is not supported (current %d blocks, requested %d)",
 			sb.TotalBlocks, newTotalBlocks)
 	}
-	if newTotalBlocks == sb.TotalBlocks {
+	if newTotalBlocks == sb.TotalBlocks && newInodeCount == 0 {
 		return nil, ErrNoResizeNeeded
 	}
 
@@ -94,31 +147,62 @@ func ComputeResizeLayout(sb *SuperblockLayout, newTotalBlocks, journalBlocks uin
 			dataEnd, newJournalStart)
 	}
 
+	// Mode-I regions: fixed sizes from the inode target.  Region 1's
+	// capacity is derived from the front layout (the EAT block follows
+	// the table; the EAT is dead metadata whose offset is fixed).
+	var region1 uint64
+	iTable2Blocks := uint64(0)
+	iPyramidBlocks := uint64(0)
+	oldInodeCount := uint64(0)
+	ipb := sb.BlockSize / sb.InodeSize
+	if newInodeCount != 0 {
+		region1 = (sb.EATOffset - sb.InodeTableOffset) * ipb
+		if newInodeCount <= region1 {
+			return nil, fmt.Errorf("target inode count %d fits in region 1 (%d inodes): nothing to extend",
+				newInodeCount, region1)
+		}
+		iTable2Blocks = (newInodeCount - region1 + ipb - 1) / ipb
+		iPyramidBlocks = NewAllocBuilder(newInodeCount).NbBlocks()
+		oldInodeCount = sb.FreeInodes + usedInodesEstimate(sb)
+		// The old capacity must be region 1 exactly: the pyramid and
+		// the table were sized together at mkfs, and the two-arm
+		// formula's region-1 derivation must match the pyramid the
+		// kernel actually allocates from.
+		if oldInodeCount != region1 && oldInodeCount != 0 {
+			// The estimate disagrees with the derived capacity; the
+			// caller (the tool) verifies against the on-disk pyramid
+			// header before committing, so this is a cheap sanity net.
+			return nil, fmt.Errorf("inode accounting inconsistent: sb suggests %d inodes, region 1 holds %d -- run fsck first",
+				oldInodeCount, region1)
+		}
+		oldInodeCount = region1
+	}
+
 	// Fixed point on the pool size: the extension fills the arena
-	// between the current data end and the new pool's start; the pool
-	// size grows with the data size.  Start with the pool occupying
-	// nothing and iterate.
+	// between the current data end and the bottom of the mode-I
+	// regions; the pool size grows with the data size.
 	poolBlocks := uint64(0)
 	newData := oldData
-	for i := 0; i < 8; i++ {
-		if newJournalStart <= dataEnd+poolBlocks {
-			return nil, fmt.Errorf("target size too small: the journal and pool leave no room for data (need at least %d blocks)",
-				dataEnd+poolBlocks+64+1)
+	for i := 0; i < 12; i++ {
+		iRegions := iPyramidBlocks + iTable2Blocks
+		// Strict: equality is the zero-extension shape, legal in
+		// mode I (--no-grow-data: the arena hosts exactly the pool
+		// and the inode regions); only BELOW is the underflow.
+		if newJournalStart < dataEnd+poolBlocks+iRegions {
+			return nil, fmt.Errorf("target size too small: the journal, pool, and inode regions leave no room for data (need at least %d blocks)",
+				dataEnd+poolBlocks+iRegions+journalBlocks)
 		}
 		newPoolStart := newJournalStart - poolBlocks
-		extension := newPoolStart - dataEnd
-		if extension == 0 {
+		iRegionsStart := newPoolStart - iRegions
+		extension := iRegionsStart - dataEnd
+		if extension == 0 && newInodeCount == 0 {
 			return nil, fmt.Errorf("target size leaves no room for new data (journal+pool exactly fill the arena)")
 		}
-		// The extension must be at least one data block; the pool
-		// above.  Recompute the pool for the new data size.
 		newData = oldData + extension
 		b := NewDataAllocBuilder(newData)
 		newPool := b.NbBlocks()
 		if newPool == poolBlocks {
-			// Converged: the pool size no longer changes the
-			// extension.
-			return &ResizeLayout{
+			lay := &ResizeLayout{
 				OldTotalBlocks:    sb.TotalBlocks,
 				NewTotalBlocks:    newTotalBlocks,
 				DataRegionStart:   D,
@@ -126,18 +210,46 @@ func ComputeResizeLayout(sb *SuperblockLayout, newTotalBlocks, journalBlocks uin
 				NewDataBlocks:     newData,
 				NewFreeDataBlocks: sb.FreeDataBlks + extension,
 				ExtensionStart:    dataEnd,
-				ExtensionEnd:      newPoolStart,
+				ExtensionEnd:      iRegionsStart,
 				NewPoolStart:      newPoolStart,
 				NewPoolBlocks:     poolBlocks,
 				NewJournalStart:   newJournalStart,
 				JournalBlocks:     journalBlocks,
 				NewTrieRootBlock:  newPoolStart,
 				ResizeSeq:         sb.ResizeSeq + 1,
-			}, nil
+				OldInodeCount:     oldInodeCount,
+				NewInodeCount:     newInodeCount,
+				Region1Inodes:     region1,
+				NewFreeInodes:     sb.FreeInodes,
+			}
+			if newInodeCount != 0 {
+				lay.NewInodePyramidStart = iRegionsStart
+				lay.NewInodePyramidBlocks = iPyramidBlocks
+				lay.NewITable2Start = iRegionsStart + iPyramidBlocks
+				lay.NewITable2Blocks = iTable2Blocks
+				lay.NewFreeInodes = sb.FreeInodes + (newInodeCount - region1)
+			}
+			return lay, nil
 		}
 		poolBlocks = newPool
 	}
 	return nil, fmt.Errorf("pool size did not converge (unexpected)")
+}
+
+// usedInodesEstimate is a cheap cross-check of the sb's free-inode
+// count against the derived region-1 capacity: mkfs set free_inodes =
+// capacity - used, so capacity = free + used implies
+// free + (capacity - free) == capacity; used is not stored, so the
+// estimate reconstructs it from the pyramid's perspective.  The tool
+// verifies the real numbers against the on-disk pyramid header; this
+// only catches a grossly inconsistent sb.
+func usedInodesEstimate(sb *SuperblockLayout) uint64 {
+	ipb := sb.BlockSize / sb.InodeSize
+	capacity := (sb.EATOffset - sb.InodeTableOffset) * ipb
+	if sb.FreeInodes > capacity {
+		return 0
+	}
+	return capacity - sb.FreeInodes
 }
 
 // ErrNoResizeNeeded is returned when the target size equals the
@@ -162,6 +274,13 @@ func (lay *ResizeLayout) ResizedSuperblock(sb *SuperblockLayout) *SuperblockLayo
 	nsb.DataRegionStart = lay.DataRegionStart
 	nsb.ResizeSeq = lay.ResizeSeq
 	nsb.FeatIncompat = sb.FeatIncompat | FeatureIncompatDataStart
+	if lay.NewInodeCount != 0 {
+		nsb.InodeBMOffset = lay.NewInodePyramidStart
+		nsb.InodeBMBlocks = lay.NewInodePyramidBlocks
+		nsb.InodeTableOffset2 = lay.NewITable2Start
+		nsb.FreeInodes = lay.NewFreeInodes
+		nsb.FeatIncompat |= FeatureIncompatITable2
+	}
 	return &nsb
 }
 
@@ -169,23 +288,41 @@ func (lay *ResizeLayout) ResizedSuperblock(sb *SuperblockLayout) *SuperblockLayo
 // allocation state carried over (rel 0..OldDataBlocks-1 unchanged),
 // the extension range free.  @oldL2 is the old pool's L2 word array
 // (from ReadAllocatorBitmap).
-//
-// CONVENTION: the pyramid's L2 is 1=FREE, 0=ALLOCATED (NewAllocBuilder
-// starts all-ones; MarkAllocated clears).  The first implementation of
-// this carry marked the SET bits as allocated -- inverting the volume
-// and marking every old free block busy while losing every real
-// allocation; caught by the tool's post-flip verification (pool free
-// disagreed with the superblock).  Carry the CLEARED bits.
 func (lay *ResizeLayout) BuildResizedDataPool(oldL2 []uint64) *AllocBuilder {
 	b := NewDataAllocBuilder(lay.NewDataBlocks)
+	carryAllocatedBits(b, oldL2, lay.OldDataBlocks)
+	return b
+}
+
+// BuildResizedInodePool builds the new inode bitmap pyramid: the old
+// allocation state carried (rel 0..OldInodeCount-1 = ino 1..old
+// capacity unchanged), the new capacity free.  @oldL2 is the old
+// pyramid's L2 word array.
+func (lay *ResizeLayout) BuildResizedInodePool(oldL2 []uint64) *AllocBuilder {
+	b := NewAllocBuilder(lay.NewInodeCount)
+	carryAllocatedBits(b, oldL2, lay.OldInodeCount)
+	return b
+}
+
+// carryAllocatedBits carries the old pool's allocation state into the
+// (all-free) builder @b up to @limit entries.
+//
+// CONVENTION: the pyramid's L2 is 1=FREE, 0=ALLOCATED
+// (NewAllocBuilder starts all-ones; MarkAllocated clears).  The first
+// implementation of this carry marked the SET bits as allocated --
+// inverting the volume and marking every old free block busy while
+// losing every real allocation; caught by the tool's post-flip
+// verification (pool free disagreed with the superblock).  Carry the
+// CLEARED bits.
+func carryAllocatedBits(b *AllocBuilder, oldL2 []uint64, limit uint64) {
 	for w, word := range oldL2 {
 		base := uint64(w) * 64
-		if base >= lay.OldDataBlocks {
+		if base >= limit {
 			break
 		}
 		for bit := uint(0); bit < 64; bit++ {
 			rel := base + uint64(bit)
-			if rel >= lay.OldDataBlocks {
+			if rel >= limit {
 				break
 			}
 			if word&(1<<bit) == 0 {
@@ -194,5 +331,4 @@ func (lay *ResizeLayout) BuildResizedDataPool(oldL2 []uint64) *AllocBuilder {
 			}
 		}
 	}
-	return b
 }

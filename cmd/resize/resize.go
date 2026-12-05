@@ -9,12 +9,17 @@
 //	  A1. zero the new journal region at the new tail
 //	  A2. build the new allocator pool there (carry the old allocation
 //	      bits, extend with free, recompute L0/L1 and counts)
+//	  A2b. mode I: build the new inode pyramid (carry used bits) and
+//	      zero the second inode-table region (the 467 phantom-iget
+//	      rule: new slots must read as no-magic)
 //	  A3. fsync the device -- the arena must be durable before the
 //	      superblock names it
 //
 //	Phase B -- THE FLIP: one 4K block-0 write carrying every new value
 //	at once (sizes, counts, journal offsets, the new pool pointers, the
-//	explicit data_region_start + DATA_START bit, resize_seq++).
+//	explicit data_region_start + DATA_START bit, and mode I: the new
+//	inode pyramid pointer, inode_table_offset2 + the ITABLE2 bit, the
+//	free-inode count, resize_seq++).
 //
 // Shrinking is refused (data compaction).  The tool never repairs; it
 // refuses a dirty image and points at fsck.
@@ -42,6 +47,18 @@ func main() {
 			&cli.Uint64Flag{
 				Name:  "size",
 				Usage: "target volume size in bytes (default: the device/file size; rounded down to the block size)",
+			},
+			&cli.Uint64Flag{
+				Name:  "inodes",
+				Usage: "grow the inode capacity to N total inodes (mode I; requires free space on the device)",
+			},
+			&cli.Uint64Flag{
+				Name:  "inode-ratio",
+				Usage: "grow the inode capacity to one inode per N blocks of the target size (mode I)",
+			},
+			&cli.BoolFlag{
+				Name:  "no-grow-data",
+				Usage: "with --inodes: grow only the inode map (the target size is the minimum that hosts the new regions)",
 			},
 			&cli.BoolFlag{
 				Name:  "dry-run",
@@ -93,16 +110,39 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	newTotalBlocks, err := targetBlocks(devPath, cmd.Uint64("size"), sb)
+	// Resolve the mode-I target first (it can change the size target).
+	newInodes, err := inodeTarget(cmd, sb)
 	if err != nil {
 		return err
 	}
-	if newTotalBlocks == sb.TotalBlocks {
+
+	var newTotalBlocks uint64
+	if cmd.Bool("no-grow-data") {
+		// Minimal target: the arena hosts exactly the relocated pool
+		// plus the inode regions; the data region does not grow.
+		pool := briefs.NewDataAllocBuilder(sb.DataBlocks).NbBlocks()
+		iTable2 := (newInodes - (sb.EATOffset-sb.InodeTableOffset)*(sb.BlockSize/sb.InodeSize) +
+			sb.BlockSize/sb.InodeSize - 1) / (sb.BlockSize / sb.InodeSize)
+		iPyramid := briefs.NewAllocBuilder(newInodes).NbBlocks()
+		newTotalBlocks, err = targetBlocks(devPath, 0, sb)
+		if err != nil {
+			return err
+		}
+		if want := sb.TotalBlocks + pool + iTable2 + iPyramid; newTotalBlocks < want {
+			newTotalBlocks = want
+		}
+	} else {
+		newTotalBlocks, err = targetBlocks(devPath, cmd.Uint64("size"), sb)
+		if err != nil {
+			return err
+		}
+	}
+	if newTotalBlocks == sb.TotalBlocks && newInodes == 0 {
 		fmt.Printf("%s: already %d blocks; nothing to do\n", devPath, sb.TotalBlocks)
 		return nil
 	}
 
-	lay, err := briefs.ComputeResizeLayout(sb, newTotalBlocks, sb.JournalBlocks)
+	lay, err := briefs.ComputeResizeLayoutInodes(sb, newTotalBlocks, sb.JournalBlocks, newInodes)
 	if err == briefs.ErrNoResizeNeeded {
 		fmt.Printf("%s: already %d blocks; nothing to do\n", devPath, sb.TotalBlocks)
 		return nil
@@ -143,6 +183,33 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	for i, blk := range blocks {
 		if _, err := f.WriteAt(blk, int64((lay.NewPoolStart+uint64(i))*4096)); err != nil {
 			return fmt.Errorf("write pool block %d: %w", lay.NewPoolStart+uint64(i), err)
+		}
+	}
+	// Mode I: build the new inode pyramid (carry used bits) and zero
+	// the second table region -- new slots must read as no-magic
+	// (the 467 phantom-iget rule) on a grown device's stale blocks.
+	var inodePool *briefs.AllocBuilder
+	if lay.NewInodeCount != 0 {
+		_, oldInodeL2, inodeHdr, err := readInodePyramid(f, sb)
+		if err != nil {
+			return err
+		}
+		if inodeHdr.BlockCount != lay.OldInodeCount {
+			return fmt.Errorf("inode pyramid tracks %d inodes but region 1 holds %d: run fsck first",
+				inodeHdr.BlockCount, lay.OldInodeCount)
+		}
+		if inodeHdr.FreeCount != sb.FreeInodes {
+			return fmt.Errorf("inode pyramid free %d but superblock says %d: run fsck first",
+				inodeHdr.FreeCount, sb.FreeInodes)
+		}
+		inodePool = lay.BuildResizedInodePool(oldInodeL2)
+		for i, blk := range inodePool.WriteBlocks() {
+			if _, err := f.WriteAt(blk, int64((lay.NewInodePyramidStart+uint64(i))*4096)); err != nil {
+				return fmt.Errorf("write inode pyramid block %d: %w", lay.NewInodePyramidStart+uint64(i), err)
+			}
+		}
+		if err := zeroRange(f, lay.NewITable2Start, lay.NewITable2Blocks); err != nil {
+			return fmt.Errorf("zero inode table region 2: %w", err)
 		}
 	}
 	if err := f.Sync(); err != nil {
@@ -242,6 +309,36 @@ func readOldDataPool(f *os.File, sb *briefs.SuperblockLayout) (l0, l2 []uint64, 
 	return nil, l2, hdr, nil
 }
 
+// readInodePyramid reads the inode bitmap pyramid's L2 and header.
+func readInodePyramid(f *os.File, sb *briefs.SuperblockLayout) (l0, l2 []uint64, hdr *briefs.AllocHeader, err error) {
+	_, _, l2, hdr, err = briefs.ReadAllocatorBitmap(f, sb.InodeBMOffset, sb.BlockSize)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return nil, l2, hdr, nil
+}
+
+// inodeTarget resolves --inodes / --inode-ratio into the target total
+// inode capacity (0 = no extension).  --inode-ratio computes from the
+// TARGET size the way mkfs does: one inode per R blocks.
+func inodeTarget(cmd *cli.Command, sb *briefs.SuperblockLayout) (uint64, error) {
+	n := cmd.Uint64("inodes")
+	r := cmd.Uint64("inode-ratio")
+	if n != 0 && r != 0 {
+		return 0, fmt.Errorf("--inodes and --inode-ratio are mutually exclusive")
+	}
+	if n != 0 {
+		return n, nil
+	}
+	if r != 0 {
+		if cmd.Uint64("size") == 0 {
+			return 0, fmt.Errorf("--inode-ratio needs --size (the ratio is computed against the target size)")
+		}
+		return cmd.Uint64("size") / (r * sb.BlockSize), nil
+	}
+	return 0, nil
+}
+
 func targetBlocks(devPath string, sizeFlag uint64, sb *briefs.SuperblockLayout) (uint64, error) {
 	var devBytes int64
 	bd, err := device.GetDevice(devPath, sb.BlockSize)
@@ -325,8 +422,34 @@ func verify(f *os.File, nsb *briefs.SuperblockLayout, lay *briefs.ResizeLayout, 
 	if hdr.FreeCount != nsb.FreeDataBlks {
 		return fmt.Errorf("pool free %d disagrees with superblock free %d", hdr.FreeCount, nsb.FreeDataBlks)
 	}
+	if nsb.InodeTableOffset2 != 0 {
+		ihdr, err := briefs.ReadAllocatorHeader(f, rsb.InodeBMOffset, rsb.BlockSize)
+		if err != nil {
+			return err
+		}
+		if ihdr.BlockCount != lay.NewInodeCount {
+			return fmt.Errorf("inode pyramid tracks %d inodes, want %d", ihdr.BlockCount, lay.NewInodeCount)
+		}
+		if ihdr.FreeCount != nsb.FreeInodes {
+			return fmt.Errorf("inode pyramid free %d disagrees with superblock free %d",
+				ihdr.FreeCount, nsb.FreeInodes)
+		}
+		// The second table region's first block must still be zeroed
+		// (no phantom magic on the grown device's stale blocks).
+		buf := make([]byte, rsb.BlockSize)
+		if _, err := f.ReadAt(buf, int64(rsb.InodeTableOffset2*rsb.BlockSize)); err != nil {
+			return err
+		}
+		for _, b := range buf {
+			if b != 0 {
+				return fmt.Errorf("inode table region 2 block %d is not zeroed", rsb.InodeTableOffset2)
+			}
+		}
+	}
 	return nil
 }
+
+
 
 func printLayout(sb *briefs.SuperblockLayout, lay *briefs.ResizeLayout, stats bool) {
 	fmt.Printf("resizing %d -> %d blocks:\n", sb.TotalBlocks, lay.NewTotalBlocks)
@@ -339,6 +462,14 @@ func printLayout(sb *briefs.SuperblockLayout, lay *briefs.ResizeLayout, stats bo
 	fmt.Printf("  journal:          relocated %d -> %d (%d blocks, empty)\n",
 		sb.JournalOffset, lay.NewJournalStart, lay.JournalBlocks)
 	fmt.Printf("  free data:        %d -> %d\n", sb.FreeDataBlks, lay.NewFreeDataBlocks)
+	if lay.NewInodeCount != 0 {
+		fmt.Printf("  inodes:           %d -> %d (region 1 holds %d; region 2 = blocks %d..%d, zeroed)\n",
+			lay.OldInodeCount, lay.NewInodeCount, lay.Region1Inodes,
+			lay.NewITable2Start, lay.NewITable2Start+lay.NewITable2Blocks-1)
+		fmt.Printf("  inode pyramid:    rebuilt at block %d (%d blocks; old at %d becomes dead space)\n",
+			lay.NewInodePyramidStart, lay.NewInodePyramidBlocks, sb.InodeBMOffset)
+		fmt.Printf("  free inodes:      %d -> %d\n", sb.FreeInodes, lay.NewFreeInodes)
+	}
 	if stats {
 		fmt.Printf("  resize_seq:       %d -> %d\n", sb.ResizeSeq, lay.ResizeSeq)
 	}

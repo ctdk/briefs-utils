@@ -182,3 +182,121 @@ func TestBuildResizedDataPoolCarriesBits(t *testing.T) {
 		t.Fatalf("FreeCount = %d, want %d", b.FreeCount, lay.OldDataBlocks-5+ext)
 	}
 }
+
+func TestComputeResizeLayoutInodes(t *testing.T) {
+	// Fixture: region 1 = (EAT 4 - table 2) * 8 = 16 inodes.
+	sb := mkResizeSB(10000, 10000-64-9)
+	sb.FreeInodes = 16 - 3 // 3 inodes used (root + 2)
+
+	// --inodes 64 with a size grow: region 2 = (64-16)/8 = 6 blocks.
+	lay, err := ComputeResizeLayoutInodes(sb, 20000, 64, 64)
+	if err != nil {
+		t.Fatalf("ComputeResizeLayoutInodes: %v", err)
+	}
+	if lay.Region1Inodes != 16 {
+		t.Fatalf("Region1Inodes = %d, want 16", lay.Region1Inodes)
+	}
+	if lay.NewITable2Blocks != 6 {
+		t.Fatalf("NewITable2Blocks = %d, want 6", lay.NewITable2Blocks)
+	}
+	// I regions sit between the extension end and the pool start.
+	if lay.ExtensionEnd != lay.NewITable2Start-lay.NewInodePyramidBlocks {
+		t.Fatalf("I region placement: extension end %d, pyramid start %d",
+			lay.ExtensionEnd, lay.NewInodePyramidStart)
+	}
+	if lay.NewITable2Start+lay.NewITable2Blocks != lay.NewPoolStart {
+		t.Fatalf("itable2 %d+%d != pool start %d",
+			lay.NewITable2Start, lay.NewITable2Blocks, lay.NewPoolStart)
+	}
+	// Free inodes: old free + (64 - 16).
+	if lay.NewFreeInodes != 13+48 {
+		t.Fatalf("NewFreeInodes = %d, want 61", lay.NewFreeInodes)
+	}
+	// The flip carries the I fields and the ITABLE2 bit.
+	nsb := lay.ResizedSuperblock(sb)
+	if nsb.InodeTableOffset2 != lay.NewITable2Start {
+		t.Fatalf("InodeTableOffset2 = %d", nsb.InodeTableOffset2)
+	}
+	if nsb.InodeBMOffset != lay.NewInodePyramidStart {
+		t.Fatalf("InodeBMOffset = %d", nsb.InodeBMOffset)
+	}
+	if nsb.FreeInodes != 61 {
+		t.Fatalf("FreeInodes = %d", nsb.FreeInodes)
+	}
+	if nsb.FeatIncompat&FeatureIncompatITable2 == 0 {
+		t.Fatal("ITABLE2 bit not set")
+	}
+	if err := nsb.ValidateResizeFields(); err != nil {
+		t.Fatalf("flipped sb failed validation: %v", err)
+	}
+}
+
+func TestComputeResizeLayoutInodesNoGrowth(t *testing.T) {
+	sb := mkResizeSB(10000, 10000-64-9)
+	sb.FreeInodes = 13
+	// --no-grow-data semantics: the arena is exactly the I regions
+	// plus the relocated data pool's blocks (the pool abuts the new
+	// journal, so it moves even when the data does not grow).
+	iTable2 := uint64(6)
+	iPyramid := NewAllocBuilder(64).NbBlocks()
+	pool := NewDataAllocBuilder(sb.DataBlocks).NbBlocks()
+	target := sb.TotalBlocks + iTable2 + iPyramid + pool
+	lay, err := ComputeResizeLayoutInodes(sb, target, 64, 64)
+	if err != nil {
+		t.Fatalf("minimal-I layout: %v", err)
+	}
+	if lay.NewDataBlocks != lay.OldDataBlocks {
+		t.Fatalf("data grew in --no-grow-data mode: %d -> %d",
+			lay.OldDataBlocks, lay.NewDataBlocks)
+	}
+	if lay.ExtensionEnd != lay.ExtensionStart {
+		t.Fatalf("extension should be empty")
+	}
+}
+
+func TestComputeResizeLayoutInodesRefusals(t *testing.T) {
+	sb := mkResizeSB(10000, 10000-64-9)
+	sb.FreeInodes = 13
+	// Target within region 1: nothing to extend.
+	if _, err := ComputeResizeLayoutInodes(sb, 20000, 64, 16); err == nil {
+		t.Fatal("expected refusal when target fits region 1")
+	}
+	// Same size, inodes requested, no room at all.
+	if _, err := ComputeResizeLayoutInodes(sb, 10000, 64, 64); err == nil {
+		t.Fatal("expected no-room refusal at same size")
+	}
+}
+
+func TestBuildResizedInodePoolCarries(t *testing.T) {
+	sb := mkResizeSB(10000, 10000-64-9)
+	sb.FreeInodes = 13 // 3 used
+	lay, err := ComputeResizeLayoutInodes(sb, 20000, 64, 64)
+	if err != nil {
+		t.Fatalf("ComputeResizeLayoutInodes: %v", err)
+	}
+	// Old pyramid: inos 1..3 allocated (rel 0..2), rest free.
+	// Convention: 1 = free, 0 = allocated.
+	oldL2 := make([]uint64, (16+63)/64)
+	for i := range oldL2 {
+		oldL2[i] = ^uint64(0)
+	}
+	oldL2[0] &^= 0x7 // clear bits 0..2: allocated
+
+	b := lay.BuildResizedInodePool(oldL2)
+	if b.BlockCount != 64 {
+		t.Fatalf("BlockCount = %d, want 64", b.BlockCount)
+	}
+	for rel := uint64(0); rel < 3; rel++ {
+		if !b.IsAllocated(rel) {
+			t.Fatalf("rel %d lost its allocation", rel)
+		}
+	}
+	for rel := uint64(3); rel < 64; rel++ {
+		if b.IsAllocated(rel) {
+			t.Fatalf("rel %d must be free", rel)
+		}
+	}
+	if b.FreeCount != 61 {
+		t.Fatalf("FreeCount = %d, want 61", b.FreeCount)
+	}
+}
