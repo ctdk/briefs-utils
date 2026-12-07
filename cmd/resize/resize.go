@@ -349,6 +349,15 @@ func preflight(f *os.File, sb *briefs.SuperblockLayout) error {
 	} else if hdr.BlockCount != sb.DataBlocks {
 		return fmt.Errorf("allocator tracks %d blocks but superblock says %d: run fsck first",
 			hdr.BlockCount, sb.DataBlocks)
+	} else if hdr.FreeCount != sb.FreeDataBlks {
+		// Check the free count BEFORE the flip too (the 2026-12-06
+		// audit: it was only verified post-flip, so a dirty image's
+		// inconsistency surfaced after block 0 was already rewritten).
+		// The rebuilt pool carries the old allocation bits, so the
+		// flipped superblock's free count would disagree with the
+		// pool the flip names -- refuse up front instead.
+		return fmt.Errorf("allocator free %d but superblock says %d: run fsck first",
+			hdr.FreeCount, sb.FreeDataBlks)
 	}
 	if _, err := briefs.ReadAllocatorHeader(f, sb.InodeBMOffset, sb.BlockSize); err != nil {
 		return fmt.Errorf("inode allocator: %w", err)
