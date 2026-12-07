@@ -2,6 +2,7 @@ package briefs
 
 import (
 	"testing"
+	"strings"
 )
 
 // mkLayout builds a small synthetic pre-resize superblock: the same
@@ -298,5 +299,37 @@ func TestBuildResizedInodePoolCarries(t *testing.T) {
 	}
 	if b.FreeCount != 61 {
 		t.Fatalf("FreeCount = %d, want 61", b.FreeCount)
+	}
+}
+
+func TestComputeResizeLayoutRefusesGrowOnITable2(t *testing.T) {
+	// A mode-G (data-only) grow of an inode-extended volume must be
+	// refused: region 2 is absolutely addressed and sits in the arena
+	// directly above the data end, so the contiguous extension would
+	// swallow the live pyramid and the live second table region while
+	// the flipped superblock keeps pointing at them (2026-12-07).
+	sb := mkResizeSB(10000, 10000-64-(5+4))
+	sb.InodeTableOffset2 = 9000
+	sb.FeatIncompat = FeatureIncompatBtree | FeatureIncompatDataStart | FeatureIncompatITable2
+	_, err := ComputeResizeLayout(sb, 20000, 64)
+	if err == nil {
+		t.Fatal("mode-G grow of an ITABLE2 volume must be refused")
+	}
+	if !strings.Contains(err.Error(), "absolutely addressed") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestComputeResizeLayoutInodesStillWorksOnFreshImage(t *testing.T) {
+	// The refusal must not fence the original mode-I path: no ITABLE2
+	// bit on the source image, a mode-I target computes normally.
+	sb := mkResizeSB(10000, 10000-64-(5+4))
+	lay, err := ComputeResizeLayoutInodes(sb, 20000, 64, 64*8*4)
+	if err != nil {
+		t.Fatalf("mode-I on a fresh image must work: %v", err)
+	}
+	if lay.NewITable2Blocks == 0 || lay.NewInodePyramidBlocks == 0 {
+		t.Errorf("expected nonzero mode-I regions, got itable2=%d pyramid=%d",
+			lay.NewITable2Blocks, lay.NewInodePyramidBlocks)
 	}
 }

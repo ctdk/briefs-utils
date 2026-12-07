@@ -532,7 +532,12 @@ func verify(f *os.File, nsb *briefs.SuperblockLayout, lay *briefs.ResizeLayout, 
 	if hdr.FreeCount != nsb.FreeDataBlks {
 		return fmt.Errorf("pool free %d disagrees with superblock free %d", hdr.FreeCount, nsb.FreeDataBlks)
 	}
-	if nsb.InodeTableOffset2 != 0 {
+	// Gate on the mode-I layout, not on the (sticky) ITABLE2 bit: the
+	// bit stays set from a previous resize, but mode G never touches
+	// the inode structures, so verifying the pyramid/itable2 against a
+	// mode-G layout compared real metadata against want-0 (found
+	// validating a mode-G grow of a mode-I volume, 2026-12-07).
+	if lay.NewInodeCount != 0 {
 		ihdr, err := briefs.ReadAllocatorHeader(f, rsb.InodeBMOffset, rsb.BlockSize)
 		if err != nil {
 			return err

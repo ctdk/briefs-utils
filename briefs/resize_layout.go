@@ -140,6 +140,22 @@ func ComputeResizeLayoutInodes(sb *SuperblockLayout, newTotalBlocks, journalBloc
 	if newTotalBlocks == sb.TotalBlocks && newInodeCount == 0 {
 		return nil, ErrNoResizeNeeded
 	}
+	// Mode G (data-only grow) on an inode-extended volume is REFUSED:
+	// region 2 is absolutely addressed by the two-arm formula and sits
+	// in the arena directly above the data end, so the contiguous data
+	// extension would swallow the live inode pyramid AND the live
+	// second table region while the flipped superblock keeps pointing
+	// at them -- the first data allocation into the extension can land
+	// on top of live inodes.  Supporting it needs region 2 kept in
+	// place with its blocks shielded out of the allocator (or moved,
+	// which breaks existing inodes); planned, not built.  Found
+	// validating the --no-grow-data path end to end (2026-12-07): the
+	// full-grow ladders only ever doubled mode-G volumes, which masked
+	// it, and the post-flip verify's sticky-bit gating reported the
+	// wrong error for this case.
+	if newInodeCount == 0 && sb.InodeTableOffset2 != 0 {
+		return nil, fmt.Errorf("cannot grow the data region on an inode-extended (ITABLE2) volume: the second inode-table region is absolutely addressed and lies in the growth path; support is planned, for now re-run with --inodes on a fresh layout or restore from backup")
+	}
 
 	newJournalStart := newTotalBlocks - journalBlocks
 	if newJournalStart <= dataEnd {
