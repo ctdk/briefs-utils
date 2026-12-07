@@ -376,7 +376,7 @@ func validateResizeLayout(fs *fsckState, sb *briefs.SuperblockLayout) {
 				sb.EATOffset, sb.InodeTableOffset)
 			return
 		}
-		region1 := (sb.EATOffset - sb.InodeTableOffset) * ipb
+		region1 := briefs.Region1Inodes(sb)
 		pool := fs.allocatorPool(sb.InodeBMOffset)
 		if pool.err != nil {
 			// The scan reports the unreadable pool separately.

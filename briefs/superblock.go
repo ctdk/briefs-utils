@@ -134,6 +134,20 @@ func (sb *Superblock) MarshalBinary() []byte {
 	return data
 }
 
+// Region1Inodes returns the inode capacity of the FIRST inode-table
+// region: the table spans inode_table_offset..eat_offset, so its
+// capacity is (eat_offset - inode_table_offset) * inodes_per_block.
+// Inodes beyond this live in region 2 (InodeTableOffset2, the resize
+// tool's inode-map extension).  This is the SINGLE source of the
+// region-1 capacity formula -- the 2026-12-06 audit found five
+// open-coded copies (InodeLocation, both resize layout functions, the
+// resize tool's minimal-target math, and fsck's validation), one of
+// which had already drifted into a uint64 underflow.  Mirrors the
+// kernel's briefs_inode_table_region1_count.
+func Region1Inodes(sb *SuperblockLayout) uint64 {
+	return (sb.EATOffset - sb.InodeTableOffset) * (sb.BlockSize / sb.InodeSize)
+}
+
 // InodeLocation computes the inode-table block and the byte offset within
 // that block for the given 1-based inode number, from the superblock's
 // inode-table offset, block size, and inode size. It is the single source
@@ -149,8 +163,9 @@ func InodeLocation(sb *SuperblockLayout, ino uint64) (block, off uint64) {
 	// region -- existing inodes keep their addresses, so NFS
 	// generation-based handles stay valid.  Zero InodeTableOffset2 =
 	// the original single-arm layout.
-	if sb.InodeTableOffset2 != 0 && idx >= (sb.EATOffset-sb.InodeTableOffset)*inodesPerBlock {
-		idx2 := idx - (sb.EATOffset-sb.InodeTableOffset)*inodesPerBlock
+	region1 := Region1Inodes(sb)
+	if sb.InodeTableOffset2 != 0 && idx >= region1 {
+		idx2 := idx - region1
 		block = sb.InodeTableOffset2 + idx2/inodesPerBlock
 	} else {
 		block = sb.InodeTableOffset + idx/inodesPerBlock
@@ -201,10 +216,10 @@ func ReadSuperblock(r io.ReaderAt, blockSize uint64) (*SuperblockLayout, error) 
 // ValidateResizeFields enforces the resize-campaign feature-field
 // pairing on an already-unmarshaled layout: every understood
 // feature_incompat bit must carry its explicit superblock field, and
-// every field must carry its bit -- a bit without its field or a field
-// without its bit is a torn resize.  Shared by ReadSuperblock (the
-// mount-side gate) and the resize tool (its flipped superblock must
-// pass the same gate before it is written).
+// every field must carry its bit -- a bit without its field or a
+// field without its bit is a torn resize.  Shared by ReadSuperblock
+// (the mount-side gate) and the resize tool (its flipped superblock
+// must pass the same gate before it is written).
 func (sb *SuperblockLayout) ValidateResizeFields() error {
 	knownBits := FeatureIncompatBtree | FeatureIncompatDataStart | FeatureIncompatITable2
 	if sb.FeatIncompat&^knownBits != 0 {

@@ -156,7 +156,7 @@ func ComputeResizeLayoutInodes(sb *SuperblockLayout, newTotalBlocks, journalBloc
 	oldInodeCount := uint64(0)
 	ipb := sb.BlockSize / sb.InodeSize
 	if newInodeCount != 0 {
-		region1 = (sb.EATOffset - sb.InodeTableOffset) * ipb
+		region1 = Region1Inodes(sb)
 		if newInodeCount <= region1 {
 			return nil, fmt.Errorf("target inode count %d fits in region 1 (%d inodes): nothing to extend",
 				newInodeCount, region1)
@@ -244,8 +244,7 @@ func ComputeResizeLayoutInodes(sb *SuperblockLayout, newTotalBlocks, journalBloc
 // verifies the real numbers against the on-disk pyramid header; this
 // only catches a grossly inconsistent sb.
 func usedInodesEstimate(sb *SuperblockLayout) uint64 {
-	ipb := sb.BlockSize / sb.InodeSize
-	capacity := (sb.EATOffset - sb.InodeTableOffset) * ipb
+	capacity := Region1Inodes(sb)
 	if sb.FreeInodes > capacity {
 		return 0
 	}
