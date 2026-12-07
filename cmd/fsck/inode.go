@@ -140,7 +140,17 @@ func verifyInodeTable(fs *fsckState, inodeTableBlock, inodeTableBlocks, blockSiz
 	var buf []byte
 	var bufBlock uint64
 	haveBuf := false
-	for ino <= pool.hdr.BlockCount && ino-1 < inodeTableBlocks*inodesPerBlock {
+	// Scan cap: with the bitmap, both it and the table's block count
+	// bound the scan; without it (bitmap read failure -- exactly the
+	// corruption fsck exists to diagnose), the superblock-derived
+	// table capacity bounds the scan-all fallback.  pool.hdr is nil
+	// in that case; the old loop still dereferenced it and panicked
+	// (2026-12-06 audit).
+	scanCap := inodeTableBlocks * inodesPerBlock
+	if haveBitmap && pool.hdr.BlockCount < scanCap {
+		scanCap = pool.hdr.BlockCount
+	}
+	for ino <= scanCap {
 		block, offset := briefs.InodeLocation(fs.sb, ino)
 		if !haveBuf || block != bufBlock {
 			buf = make([]byte, blockSize)
