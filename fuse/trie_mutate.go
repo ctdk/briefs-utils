@@ -239,16 +239,30 @@ func (b *BrieFS) triePageInit(depth, byteVal, nodeType uint8) (uint64, error) {
 	// popping one in replay page-init order yields a self-consistent
 	// re-derived trie (parent child-pointers reference whatever block we
 	// return) even though the physical block number need not match the
-	// live path's assignment.  Popping tail-first consumes the unsynced-tail
-	// orphans before the synced (still-referenced) blocks, so re-derivation
-	// never clobbers a -EEXIST record's page.  If the pool is empty (more
-	// page-inits than recorded allocs), fall back to the normal allocator.
+	// live path's assignment.  A block still referenced by a snapshot the
+	// window will restore, or by the crash-time trie content, is CONSUMED
+	// but SKIPPED (port of the kernel's generic/335 fix): zeroing one
+	// would corrupt the directory that points at it — tail-first order
+	// alone is NOT airtight (a record whose effect was later reversed on
+	// disk can leave its page referenced).  A directory whose restore
+	// pins a marked block gets it via ADOPTION in trieCreateRoot, not via
+	// a pop (generic/392).  If the pool is empty (more page-inits than
+	// recorded allocs), fall back to the normal allocator.
 	var rel uint64
-	if b.inReplay && len(b.replayTrieBlocks) > 0 {
-		last := len(b.replayTrieBlocks) - 1
-		rel = b.replayTrieBlocks[last]
-		b.replayTrieBlocks = b.replayTrieBlocks[:last]
-	} else {
+	if b.inReplay {
+		for len(b.replayTrieBlocks) > 0 {
+			last := len(b.replayTrieBlocks) - 1
+			cand := b.replayTrieBlocks[last]
+			b.replayTrieBlocks = b.replayTrieBlocks[:last]
+			if !b.replayTrieExcluded[b.dataRegionStart+cand] {
+				rel = cand
+				break
+			}
+			rlog("    triePageInit(replay pop) skipping excluded trie block abs=%d rel=%d",
+				b.dataRegionStart+cand, cand)
+		}
+	}
+	if rel == 0 {
 		rel = b.dataAlloc.AllocBlock()
 	}
 	if rel == 0 {
@@ -786,14 +800,85 @@ func (b *BrieFS) trieSplitLeaf(cur, child uint64, pos int, bval uint8, name stri
 }
 
 // trieCreateRoot creates the root node of a directory trie.  Mirrors
-// briefs_trie_create_root (trie.c:285).
+// briefs_trie_create_root (trie.c).  During replay re-derivation the
+// window's final JRN_INODE_FULL for this directory pins where its restore
+// will re-point dir_trie_root: when the pin names a page, ADOPT it — claim
+// the pinned slot and build the new root node in place, no zeroing — so
+// the rebuilt trie lands exactly at the pinned ref (generic/392) without
+// destroying nodes earlier replay records packed onto that page.  Falls
+// back to the fresh-page path whenever the pinned page cannot serve.
 func (b *BrieFS) trieCreateRoot(di *briefs.Inode) error {
+	if b.inReplay {
+		pin := b.replayPins[di.InodeNumber]
+		if !briefs.TrieRefIsNull(pin) {
+			adopted, err := b.trieAdoptRoot(pin)
+			if err != nil {
+				return err
+			}
+			if adopted {
+				di.DirTrieRoot = pin
+				return nil
+			}
+		}
+	}
 	ref, err := b.triePageInit(0, 0, briefs.NodeTypeInterm)
 	if err != nil {
 		return err
 	}
 	di.DirTrieRoot = ref
 	return nil
+}
+
+// trieAdoptRoot claims the pinned slot on the crash-time trie page and
+// builds the root node in place, WITHOUT zeroing the page.  Port of
+// briefs_trie_adopt_root (trie_page.c).  The rest of the page — other
+// nodes, the name heap, the free-slot map — is preserved: re-derivation
+// packs nodes into other directories' pages with room, so a pop-and-zero
+// of a pool block can destroy nodes earlier replay records placed there.
+// Fails soft (adopted=false, nil error) whenever the pinned page cannot
+// serve: unreadable, bad magic/version, or the pinned slot not free (the
+// crash-time root node still present, or already adopted earlier in this
+// replay) — the caller falls back to the fresh-page path.
+func (b *BrieFS) trieAdoptRoot(pinRef uint64) (bool, error) {
+	block := briefs.TrieRefBlock(pinRef)
+	slot := pinRef & briefs.TrieSlotMask
+
+	buf, err := b.loadBlock(block)
+	if err != nil {
+		return false, nil // unreadable: fall back to the fresh page
+	}
+	pg, err := briefs.ReadTriePage(buf)
+	if err != nil {
+		return false, nil // not a valid trie page: fall back
+	}
+	if pg.FreeSlots&(1<<slot) == 0 {
+		return false, nil // slot in use: fall back
+	}
+
+	// Claim the slot, exactly as triePageInit claims slot 0.
+	pg.FreeSlots &^= 1 << slot
+	pg.LiveCount++
+	putPage(buf, pg)
+
+	// Root node in place: depth 0, no byte value, intermediate — the
+	// same fields triePageInit's slot-0 root carries; a fresh TrieSlot
+	// zeroes every child ref alongside them.
+	putSlot(buf, uint(slot), &briefs.TrieSlot{
+		Depth:    0,
+		ByteVal:  0,
+		NodeType: briefs.NodeTypeInterm,
+	})
+
+	if err := b.saveBlock(block, buf); err != nil {
+		return false, err
+	}
+	// The page reaches the device through the same deferred-metadata
+	// drain as every other replay trie page (flushCacheToDevice before
+	// pass 3); later records that traverse into it read through the
+	// shared replay block cache, which this saveBlock keeps coherent.
+	b.addPartial(block)
+	rlog("    trieAdoptRoot(replay) ino-pinned page=%d slot=%d", block, slot)
+	return true, nil
 }
 
 // TrieInsert adds a name/inode entry to the directory trie.  Mirrors
