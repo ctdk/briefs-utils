@@ -151,18 +151,43 @@ func run(ctx context.Context, cmd *cli.Command) error {
 
 	var newTotalBlocks uint64
 	if cmd.Bool("no-grow-data") {
-		// Minimal target: the arena hosts exactly the relocated pool
-		// plus the inode regions; the data region does not grow.
-		pool := briefs.NewDataAllocBuilder(sb.DataBlocks).NbBlocks()
-		iTable2 := (newInodes - (sb.EATOffset-sb.InodeTableOffset)*(sb.BlockSize/sb.InodeSize) +
-			sb.BlockSize/sb.InodeSize - 1) / (sb.BlockSize / sb.InodeSize)
-		iPyramid := briefs.NewAllocBuilder(newInodes).NbBlocks()
-		newTotalBlocks, err = targetBlocks(devPath, 0, sb)
-		if err != nil {
-			return err
+		// Minimal mode-I target: the arena hosts exactly the relocated
+		// pool plus the inode regions and the data region does not
+		// grow.  Two bugs fixed here (2026-12-06 audit): (1) the target
+		// used to default to the WHOLE DEVICE and was only RAISED to
+		// the minimum, so on a larger device the data region grew
+		// anyway and a user-supplied --size was silently ignored -- now
+		// the minimum IS the target and --size is refused as a
+		// contradiction; (2) with no mode-I target the region-2 block
+		// count underflowed (newInodes=0 -> ~2^60) and the giant
+		// makescale panicked the tool.  The minimum is computed from
+		// the ACTUAL data end (dataRegionStart + DataBlocks), so a
+		// previously-resized volume's dead space is not counted twice.
+		if newInodes == 0 {
+			return fmt.Errorf("--no-grow-data needs --inodes or --inode-ratio (it grows only the inode map)")
 		}
-		if want := sb.TotalBlocks + pool + iTable2 + iPyramid; newTotalBlocks < want {
-			newTotalBlocks = want
+		if cmd.Uint64("size") != 0 {
+			return fmt.Errorf("--size with --no-grow-data is a contradiction: the target is the minimum that hosts the inode regions (drop one)")
+		}
+		region1 := briefs.Region1Inodes(sb)
+		if newInodes <= region1 {
+			return fmt.Errorf("target inode count %d fits in region 1 (%d inodes): nothing to extend",
+				newInodes, region1)
+		}
+		ipb := sb.BlockSize / sb.InodeSize
+		pool := briefs.AllocPoolBlocks(sb.DataBlocks)
+		iTable2 := (newInodes - region1 + ipb - 1) / ipb
+		iPyramid := briefs.AllocPoolBlocks(newInodes)
+		dataEnd := briefs.DataRegionStart(sb) + sb.DataBlocks
+		minBlocks := dataEnd + pool + iPyramid + iTable2 + sb.JournalBlocks
+		if minBlocks < sb.TotalBlocks {
+			// Existing space above the data end already fits the new
+			// regions (dead arena from a previous resize); do not grow.
+			minBlocks = sb.TotalBlocks
+		}
+		newTotalBlocks = minBlocks
+		if err := checkTargetFits(devPath, newTotalBlocks, sb); err != nil {
+			return err
 		}
 	} else {
 		newTotalBlocks, err = targetBlocks(devPath, cmd.Uint64("size"), sb)
@@ -398,6 +423,21 @@ func targetBlocks(devPath string, sizeFlag uint64, sb *briefs.SuperblockLayout) 
 			n, sb.TotalBlocks)
 	}
 	return n, nil
+}
+
+// checkTargetFits verifies a computed target block count against the
+// device's size (the minimal-target path computes the target itself, so
+// targetBlocks' device bound does not run).
+func checkTargetFits(devPath string, target uint64, sb *briefs.SuperblockLayout) error {
+	bd, err := device.GetDevice(devPath, sb.BlockSize)
+	if err != nil {
+		return err
+	}
+	if target*sb.BlockSize > uint64(bd.Bytes()) {
+		return fmt.Errorf("minimum target %d blocks exceeds the device size %d blocks: grow the device first",
+			target, uint64(bd.Bytes())/sb.BlockSize)
+	}
+	return nil
 }
 
 func confirm() bool {
