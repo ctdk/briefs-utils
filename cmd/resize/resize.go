@@ -228,6 +228,34 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err := zeroRange(f, lay.NewJournalStart, lay.JournalBlocks); err != nil {
 		return fmt.Errorf("zero new journal: %w", err)
 	}
+	// Initialize the relocated journal window to the mkfs-initial state:
+	// a fresh checkpoint block in the window's tail.  Zeroes alone break
+	// the invariant every legitimate image keeps -- at least one valid
+	// magic in the window -- so a NEVER-MOUNTED resized volume failed
+	// fsck's journal check and walk with bad magic (found validating the
+	// --no-grow-data path end to end: the full-grow ladders always
+	// mounted before fscking, which masked it).  Mirrors mkfs's initial
+	// checkpoint exactly; the flipped superblock's checkpoint_seq is
+	// reset to 1 to match (the old window, like the old pool, is dead
+	// space now).
+	{
+		journalBuf := make([]byte, 4096)
+		cp := &briefs.Checkpoint{
+			Seq:            1,
+			RecordCount:    1,
+			LogSequenceEnd: lay.NewJournalStart,
+			TrieRootNode:   0,
+			FreeDataCount:  lay.NewFreeDataBlocks,
+			FreeInodeCount: lay.NewFreeInodes,
+		}
+		if err := briefs.WriteCheckpointBlock(journalBuf, 0, cp); err != nil {
+			return fmt.Errorf("build initial checkpoint: %w", err)
+		}
+		checkpointBlock := lay.NewJournalStart + lay.JournalBlocks - 1
+		if _, err := f.WriteAt(journalBuf, int64(checkpointBlock*4096)); err != nil {
+			return fmt.Errorf("write initial checkpoint at block %d: %w", checkpointBlock, err)
+		}
+	}
 	_, oldL2, hdr, err := readOldDataPool(f, sb)
 	if err != nil {
 		return err

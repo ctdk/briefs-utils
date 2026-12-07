@@ -270,6 +270,11 @@ func (lay *ResizeLayout) ResizedSuperblock(sb *SuperblockLayout) *SuperblockLayo
 	nsb.JournalOffset = lay.NewJournalStart
 	nsb.JournalLogStart = lay.NewJournalStart
 	nsb.JournalLogEnd = lay.NewJournalStart
+	// The fresh window's initial checkpoint carries Seq 1 (written by
+	// the tool right after the window is zeroed, exactly like mkfs), so
+	// the superblock's checkpoint_seq restarts with it -- the old
+	// window is dead space, its history abandoned.
+	nsb.CheckpointSeq = 1
 	nsb.DataRegionStart = lay.DataRegionStart
 	nsb.ResizeSeq = lay.ResizeSeq
 	nsb.FeatIncompat = sb.FeatIncompat | FeatureIncompatDataStart
