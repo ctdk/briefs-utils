@@ -129,6 +129,18 @@ func (a *Allocator) tryAllocBlock(forMeta bool) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if a.l0 == nil {
+		return 0
+	}
+
+	// The block-0 failure sentinel: no single-block allocation may ever
+	// return data-relative block 0 (the kernel reserves L2 bit 0 before
+	// every scan, __briefs_alloc_block; the run allocators here already
+	// do -- this closes the last path).  mkfs normally reserved it
+	// already, so this is a no-op unless the bitmap is foreign or a
+	// journal EXTENT_FREE record covered block 0.
+	a.reserveBlockZeroLocked()
+
 	// Data allocations must respect the metadata shield: the effective
 	// free count is free_count - meta_shield, so a fs filled to 100% stops
 	// at free_count == meta_shield, leaving the shielded blocks free for
@@ -142,7 +154,7 @@ func (a *Allocator) tryAllocBlock(forMeta bool) uint64 {
 			avail = 0
 		}
 	}
-	if avail == 0 || a.l0 == nil {
+	if avail == 0 {
 		return 0
 	}
 

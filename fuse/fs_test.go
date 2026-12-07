@@ -72,22 +72,28 @@ func TestAllocatorAllocFree(t *testing.T) {
 		t.Fatalf("OpenAllocator: %v", err)
 	}
 
-	// Allocate a block (block 0 is valid — 0 is the sentinel for out-of-space)
+	// Allocate a block.  The first allocation also reserves the block-0
+	// failure sentinel (the raw test bitmap leaves bit 0 free; the
+	// single-block scan now enforces the kernel's reserve-before-scan
+	// invariant, so block 0 is never returned): free count drops by 2.
 	blk := a.AllocBlock()
-	if a.FreeCount() != 99 {
-		t.Errorf("FreeCount after alloc: want 99, got %d", a.FreeCount())
+	if blk == 0 {
+		t.Fatalf("AllocBlock returned the block-0 failure sentinel")
+	}
+	if a.FreeCount() != 98 {
+		t.Errorf("FreeCount after alloc: want 98, got %d", a.FreeCount())
 	}
 
-	// Free it
+	// Free it (block 0 stays reserved, as on a real image)
 	a.FreeBlock(blk)
-	if a.FreeCount() != 100 {
-		t.Errorf("FreeCount after free: want 100, got %d", a.FreeCount())
+	if a.FreeCount() != 99 {
+		t.Errorf("FreeCount after free: want 99, got %d", a.FreeCount())
 	}
 
 	// Free again should be a no-op
 	a.FreeBlock(blk)
-	if a.FreeCount() != 100 {
-		t.Errorf("FreeCount after double free: want 100, got %d", a.FreeCount())
+	if a.FreeCount() != 99 {
+		t.Errorf("FreeCount after double free: want 99, got %d", a.FreeCount())
 	}
 }
 
@@ -160,11 +166,16 @@ func TestAllocatorExhaustion(t *testing.T) {
 		t.Fatalf("OpenAllocator: %v", err)
 	}
 
-	// Allocate all 10 blocks (0 is a valid block, so we check free count)
-	for i := 0; i < 10; i++ {
+	// Allocate until exhaustion: 9 allocatable blocks (1..9) plus the
+	// block-0 failure sentinel reserved by the first scan (the raw test
+	// bitmap leaves bit 0 free, as a foreign image would).
+	for i := 0; i < 9; i++ {
 		blk := a.AllocBlock()
-		if a.FreeCount() != uint64(9-i) {
-			t.Fatalf("iteration %d: FreeCount want %d, got %d", i, 9-i, a.FreeCount())
+		if blk == 0 {
+			t.Fatalf("iteration %d: AllocBlock returned the block-0 sentinel", i)
+		}
+		if a.FreeCount() != uint64(8-i) {
+			t.Fatalf("iteration %d: FreeCount want %d, got %d", i, 8-i, a.FreeCount())
 		}
 		_ = blk
 	}
