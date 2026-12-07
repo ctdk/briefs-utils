@@ -207,6 +207,17 @@ func ReadSuperblock(r io.ReaderAt, blockSize uint64) (*SuperblockLayout, error) 
 	if sb.FeatIncompat&FeatureIncompatBtree == 0 {
 		return nil, fmt.Errorf("image is not B-tree formatted (feature_incompat 0x%016X)", sb.FeatIncompat)
 	}
+	// Geometry pin: the kernel hardcodes 4096/512 (sb_set_blocksize
+	// and BRIEFS_INODE_SIZE) and never reads these fields, while the
+	// Go tools compute with them -- an image carrying other values
+	// passed both gates and made the two sides silently disagree about
+	// the inode table's layout (2026-12-06 audit, P5).  mkfs never
+	// writes anything else; refuse here so every Go tool (mount gate,
+	// fsck, resize) rejects what the kernel would misread.
+	if sb.BlockSize != 4096 || sb.InodeSize != 512 {
+		return nil, fmt.Errorf("unsupported geometry: block_size %d, inode_size %d (must be 4096/512)",
+			sb.BlockSize, sb.InodeSize)
+	}
 	if err := sb.ValidateResizeFields(); err != nil {
 		return nil, err
 	}
@@ -214,12 +225,18 @@ func ReadSuperblock(r io.ReaderAt, blockSize uint64) (*SuperblockLayout, error) 
 }
 
 // ValidateResizeFields enforces the resize-campaign feature-field
-// pairing on an already-unmarshaled layout: every understood
-// feature_incompat bit must carry its explicit superblock field, and
-// every field must carry its bit -- a bit without its field or a
-// field without its bit is a torn resize.  Shared by ReadSuperblock
-// (the mount-side gate) and the resize tool (its flipped superblock
-// must pass the same gate before it is written).
+// pairing and geometry on an already-unmarshaled layout: every
+// understood feature_incompat bit must carry its explicit superblock
+// field, every field must carry its bit -- a bit without its field or
+// a field without its bit is a torn resize -- and each field must
+// land inside the volume (the kernel's mount gate refuses
+// data_region_start / inode_table_offset2 outside
+// [eat_offset, total_blocks); the bridge gate here refused only the
+// pairings before the 2026-12-06 audit, mounting images the kernel
+// and fsck both reject and then translating through an out-of-range
+// base).  Shared by ReadSuperblock (the mount-side gate) and the
+// resize tool (its flipped superblock must pass the same gate before
+// it is written).
 func (sb *SuperblockLayout) ValidateResizeFields() error {
 	knownBits := FeatureIncompatBtree | FeatureIncompatDataStart | FeatureIncompatITable2
 	if sb.FeatIncompat&^knownBits != 0 {
@@ -236,6 +253,16 @@ func (sb *SuperblockLayout) ValidateResizeFields() error {
 	}
 	if sb.FeatIncompat&FeatureIncompatITable2 == 0 && sb.InodeTableOffset2 != 0 {
 		return fmt.Errorf("inode_table_offset2 set without the ITABLE2 bit")
+	}
+	if sb.DataRegionStart != 0 &&
+		(sb.DataRegionStart < sb.EATOffset || sb.DataRegionStart >= sb.TotalBlocks) {
+		return fmt.Errorf("data_region_start %d out of range (volume %d blocks)",
+			sb.DataRegionStart, sb.TotalBlocks)
+	}
+	if sb.InodeTableOffset2 != 0 &&
+		(sb.InodeTableOffset2 < sb.EATOffset || sb.InodeTableOffset2 >= sb.TotalBlocks) {
+		return fmt.Errorf("inode_table_offset2 %d out of range (volume %d blocks)",
+			sb.InodeTableOffset2, sb.TotalBlocks)
 	}
 	return nil
 }
