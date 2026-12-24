@@ -358,7 +358,7 @@ func collectInodeExtents(fs *fsckState, ino uint64, in *briefs.Inode, blockSize 
 		return // verifyInode rejects this already
 	}
 
-	s := &btreeVerifyState{fs: fs, ino: ino}
+	s := &btreeVerifyState{}
 	err := briefs.WalkBtree(fs.file, root, briefs.BtreeWalkOptions{
 		BlockSize: blockSize,
 		VerifyCRC: true,

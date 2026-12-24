@@ -38,9 +38,6 @@ import (
 // refuses --repair (the tree is corrupt and the unreached-or-misrecorded
 // blocks must not be freed).
 type btreeVerifyState struct {
-	fs  *fsckState
-	ino uint64
-
 	// fault holds the first structural fault recorded during the walk.
 	fault error
 	// count tallies extents across every visited leaf.
