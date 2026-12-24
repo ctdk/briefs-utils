@@ -269,6 +269,9 @@ const ExtentChainHeaderSize = 16
 const ExtentChainChecksumOffset = ExtentChainHeaderSize + 127*32 // 4080 for 4KiB blocks
 
 // ReadChainChecksum reads the checksum field from a chain block buffer.
+// blockSize is unused by the reader itself (the checksum sits at a fixed
+// tail offset); it is retained so callers can pass the geometry they
+// already hold, mirroring the writer's signature.
 func ReadChainChecksum(buf []byte, blockSize uint64) uint64 {
 	return binary.LittleEndian.Uint64(buf[ExtentChainChecksumOffset:])
 }
