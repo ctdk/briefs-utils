@@ -304,9 +304,7 @@ func (b *BrieFS) writeInlineData(in *briefs.Inode, data []byte, off, totalSize i
 	// Zero the hole this write exposes between the old EOF and off (kernel
 	// parity: a buffered write past EOF leaves zeros in the gap). The region
 	// can hold stale bytes below the inline cap from a prior truncate.
-	for i := int64(in.FileSize); i < off; i++ {
-		region[i] = 0
-	}
+	clear(region[int64(in.FileSize):off])
 	copy(region[off:], data)
 	in.SetInlineData(region)
 	in.Flags |= briefs.InodeFlagInlineData
@@ -690,9 +688,7 @@ func (b *BrieFS) zeroBlockRange(abs, from, to uint64) error {
 	if err != nil {
 		return err
 	}
-	for i := from; i < to; i++ {
-		buf[i] = 0
-	}
+	clear(buf[from:to])
 	return b.dev.WriteBlock(abs, buf)
 }
 

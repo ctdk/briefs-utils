@@ -262,9 +262,7 @@ func (j *Journal) validate() error {
 // initCurBlock resets curBlock to a fresh journal block header with the given
 // sequence number.
 func (j *Journal) initCurBlock(seq uint32) {
-	for i := range j.curBlock {
-		j.curBlock[i] = 0
-	}
+	clear(j.curBlock[:])
 	MarshalJournalBlockHeader(j.curBlock, JournalBlockHeader{
 		Magic:    MagicJournal,
 		BlockSeq: seq,

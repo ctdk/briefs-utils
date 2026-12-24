@@ -774,9 +774,7 @@ func (b *BrieFS) replaySymlinkData(rec *briefs.JrnSymlinkData) error {
 	if err != nil {
 		return nil
 	}
-	for i := range pbuf {
-		pbuf[i] = 0
-	}
+	clear(pbuf[:])
 	copy(pbuf, rec.Target)
 	b.saveBlock(rec.Phys, pbuf)
 	return nil
@@ -797,9 +795,7 @@ func (b *BrieFS) replayXattrData(rec *briefs.JrnXattrData) error {
 		return nil // unreadable xattr block, skip
 	}
 	copy(buf, rec.Data)
-	for i := uint32(rec.UsedSize); i < uint32(len(buf)); i++ {
-		buf[i] = 0
-	}
+	clear(buf[rec.UsedSize:])
 	// Recompute the CRC at offset 4080 over [0, 4080).
 	binary.LittleEndian.PutUint64(buf[briefs.ExtentChainChecksumOffset:],
 		briefs.ComputeChainChecksum(buf, b.blockSize))

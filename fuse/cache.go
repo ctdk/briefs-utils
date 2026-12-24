@@ -515,9 +515,7 @@ func (b *BrieFS) zeroInodeCached(ino uint64) error {
 	if err != nil {
 		return err
 	}
-	for i := uint64(0); i < b.inodes.sb.InodeSize; i++ {
-		buf[off+i] = 0
-	}
+	clear(buf[off : off+b.inodes.sb.InodeSize])
 	b.saveBlock(blk, buf)
 	return nil
 }

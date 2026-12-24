@@ -275,9 +275,7 @@ func (b *BrieFS) punchHole(in *briefs.Inode, off, size uint64) error {
 		}
 		if off < zEnd {
 			region := in.InlineData()
-			for i := off; i < zEnd; i++ {
-				region[i] = 0
-			}
+			clear(region[off:zEnd])
 			in.SetInlineData(region)
 			stampMtimeCtime(in)
 			if err := b.commitInodeMetadata(in); err != nil {
@@ -785,9 +783,7 @@ func (b *BrieFS) zeroRangeInline(in *briefs.Inode, off, end uint64, mode uint32)
 	}
 	if zStart < zEnd {
 		region := in.InlineData()
-		for i := zStart; i < zEnd; i++ {
-			region[i] = 0
-		}
+		clear(region[zStart:zEnd])
 		in.SetInlineData(region)
 	}
 
@@ -971,9 +967,7 @@ func (b *BrieFS) truncateLocked(ctx context.Context, in *briefs.Inode, newSize u
 				in.SetInlineData([256]byte{})
 			} else {
 				region := in.InlineData()
-				for i := newSize; i < oldSize; i++ {
-					region[i] = 0
-				}
+				clear(region[newSize:oldSize])
 				in.SetInlineData(region)
 			}
 			in.FileSize = newSize
@@ -1037,9 +1031,7 @@ func (b *BrieFS) truncateLocked(ctx context.Context, in *briefs.Inode, newSize u
 		}
 	} else if in.Flags&briefs.InodeFlagInlineData != 0 && newSize > oldSize {
 		region := in.InlineData()
-		for i := oldSize; i < newSize; i++ {
-			region[i] = 0
-		}
+		clear(region[oldSize:newSize])
 		// InlineData() returns the region by value — store it back or the
 		// zeroing is lost.
 		in.SetInlineData(region)
