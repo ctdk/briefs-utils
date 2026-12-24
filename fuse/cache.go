@@ -493,20 +493,27 @@ func (b *BrieFS) readInodeCached(ino uint64) (*briefs.Inode, error) {
 	return briefs.UnmarshalInode(buf[off : off+b.inodes.sb.InodeSize])
 }
 
-// writeInodeCached marshals an inode into the cached inode-table block.
-func (b *BrieFS) writeInodeCached(inode *briefs.Inode) error {
-	blk, off := b.inodes.inodeLocation(inode.InodeNumber)
+// writeRawInodeCached writes an already-marshaled inode image into its slot
+// in the cached inode-table block.  This is the single copy/mark-dirty path
+// shared by structured inode writes and replay restores (2026-12-24 audit).
+func (b *BrieFS) writeRawInodeCached(ino uint64, raw []byte) error {
+	blk, off := b.inodes.inodeLocation(ino)
 	buf, err := b.loadBlock(blk)
 	if err != nil {
 		return err
 	}
+	copy(buf[off:off+b.inodes.sb.InodeSize], raw)
+	b.saveBlock(blk, buf)
+	return nil
+}
+
+// writeInodeCached marshals an inode and stores the image in its cached slot.
+func (b *BrieFS) writeInodeCached(inode *briefs.Inode) error {
 	data, err := inode.MarshalBinary()
 	if err != nil {
 		return err
 	}
-	copy(buf[off:], data)
-	b.saveBlock(blk, buf)
-	return nil
+	return b.writeRawInodeCached(inode.InodeNumber, data)
 }
 
 // zeroInodeCached zeroes an inode slot in the cached inode-table block.

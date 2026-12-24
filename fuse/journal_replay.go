@@ -544,18 +544,8 @@ func (b *BrieFS) replayDirUpdate(rec *briefs.JrnDirUpdate) error {
 		rlog("    -> rootAfter=%d", di.DirTrieRoot)
 	}
 
-	// Persist the parent disk inode (replayed trie root) into the cached block.
-	raw, err := di.MarshalBinary()
-	if err != nil {
-		return err
-	}
-	buf, err := b.loadBlock(blk)
-	if err != nil {
-		return err
-	}
-	copy(buf[off:off+b.inodes.sb.InodeSize], raw)
-	b.saveBlock(blk, buf)
-	return nil
+	// Persist the parent disk inode (replayed trie root) into its cached slot.
+	return b.writeInodeCached(di)
 }
 
 // replayInodeFull restores a 512-byte inode snapshot into the inode table,
@@ -637,9 +627,7 @@ func (b *BrieFS) replayInodeFull(ino uint64, data []byte) error {
 			return nil
 		}
 	}
-	copy(buf[off:off+b.inodes.sb.InodeSize], raw)
-	b.saveBlock(blk, buf)
-	return nil
+	return b.writeRawInodeCached(ino, raw)
 }
 
 // replayInodeUpdate applies a partial inode metadata update (mode/nlink/uid/
@@ -690,13 +678,7 @@ func (b *BrieFS) replayInodeUpdate(rec *briefs.JrnInodeUpdate, hasGeneration boo
 	di.CtimeSec = rec.CTimeSec
 	di.CtimeNsec = rec.CTimeNsec
 	di.Flags = rec.Flags
-	raw, err := di.MarshalBinary()
-	if err != nil {
-		return err
-	}
-	copy(buf[off:off+b.inodes.sb.InodeSize], raw)
-	b.saveBlock(blk, buf)
-	return nil
+	return b.writeInodeCached(di)
 }
 
 // replayExtentAlloc reserves the recorded data blocks in the bitmap.
