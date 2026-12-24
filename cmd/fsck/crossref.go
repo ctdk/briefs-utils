@@ -131,7 +131,7 @@ func computeDirSubdirCounts(fs *fsckState) (map[uint64]int, error) {
 	subdirCount := make(map[uint64]int)
 	for _, d := range fs.dirs {
 		for _, e := range fs.dirEntries[d.ino] {
-			if target, ok := fs.inodes[e.Inode]; ok && target.IsDir() {
+			if fs.isDirIno(e.Inode) {
 				subdirCount[d.ino]++
 			}
 		}
@@ -160,7 +160,7 @@ func verifyLinkCounts(fs *fsckState, entries []trieEntry) {
 	} else {
 		subdirCount = make(map[uint64]int)
 		for _, e := range entries {
-			if target, ok := fs.inodes[e.Inode]; ok && target.IsDir() {
+			if fs.isDirIno(e.Inode) {
 				subdirCount[e.Parent]++
 			}
 		}
@@ -456,4 +456,12 @@ func verifyDuplicateNames(fs *fsckState, entries []trieEntry) {
 	if dups == 0 {
 		fmt.Fprintf(os.Stderr, "  duplicate names: no duplicate directory entries found\n")
 	}
+}
+
+// isDirIno reports whether @ino names a collected directory inode -- the
+// shared rule behind both the repair-side and verify-side subdirectory
+// counting (2026-12-24 audit: the lookup had duplicated).
+func (fs *fsckState) isDirIno(ino uint64) bool {
+	target, ok := fs.inodes[ino]
+	return ok && target.IsDir()
 }

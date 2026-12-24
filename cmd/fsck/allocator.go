@@ -65,8 +65,13 @@ func verifyAllocatorPool(fs *fsckState, poolBlock uint64, label string) error {
 //   - Trailing bits in the last L0/L1/L2 word are properly masked
 //   - Computed free count from L2 matches the header's free count
 //   - The header's free count matches the superblock's expectation (sbExpectedFree)
+//
+// errorReportLimit caps how many per-word allocator mismatches are
+// reported before a single suppression notice; --verbose lifts it
+// inside reportLimited.
+const errorReportLimit = 10
+
 func verifyAllocatorBitmap(fs *fsckState, poolBlock, sbExpectedFree uint64, label string) {
-	errorReportLimit := 10
 
 	// The header and all three bitmap levels, read once per pass.
 	p := fs.allocatorPool(poolBlock)
@@ -99,67 +104,18 @@ func verifyAllocatorBitmap(fs *fsckState, poolBlock, sbExpectedFree uint64, labe
 		fs.errorf("%s: L2 word count mismatch: header says %d, expected %d", label, l2w, expectedL2)
 	}
 
-	// Verify trailing bits in last L2 word are properly masked
-	if tail := blockCount % wordBits; tail != 0 {
-		lastWord := l2[len(l2)-1]
-		mask := (uint64(1) << tail) - 1
-		if lastWord&^mask != 0 {
-			fs.errorf("%s: trailing bits set in last L2 word (0x%016X, mask 0x%016X)", label, lastWord, mask)
-		}
-	}
+	// Verify trailing bits in each level's last word are properly
+	// masked (one shared check -- the three copies had only the
+	// level name and count differing; 2026-12-24 audit).
+	verifyTrailingBits(fs, label, "L2", l2, blockCount, wordBits)
+	verifyTrailingBits(fs, label, "L1", l1, l2w, wordBits)
+	verifyTrailingBits(fs, label, "L0", l0, l1w, wordBits)
 
-	// Verify trailing bits in last L1 word
-	if tail := l2w % wordBits; tail != 0 {
-		lastWord := l1[len(l1)-1]
-		mask := (uint64(1) << tail) - 1
-		if lastWord&^mask != 0 {
-			fs.errorf("%s: trailing bits set in last L1 word (0x%016X, mask 0x%016X)", label, lastWord, mask)
-		}
-	}
-
-	// Verify trailing bits in last L0 word
-	if tail := l1w % wordBits; tail != 0 {
-		lastWord := l0[len(l0)-1]
-		mask := (uint64(1) << tail) - 1
-		if lastWord&^mask != 0 {
-			fs.errorf("%s: trailing bits set in last L0 word (0x%016X, mask 0x%016X)", label, lastWord, mask)
-		}
-	}
-
-	// Verify L1 -> L2 pyramid: for each L1 word, check its bits correctly
-	// summarize the corresponding L2 words.
-	l1Errors := 0
-	for i := uint64(0); i < l1w; i++ {
-		expected := uint64(0)
-		start := i * wordBits
-		for j := uint64(0); j < wordBits && start+j < l2w; j++ {
-			if l2[start+j] != 0 {
-				expected |= 1 << j
-			}
-		}
-		if l1[i] != expected {
-			fs.reportLimited(&l1Errors, errorReportLimit, fs.errorf,
-				"%s: (more L1 errors suppressed)", "%s: L1 word %d mismatch: on-disk 0x%016X, computed 0x%016X",
-				label, i, l1[i], expected)
-		}
-	}
-
-	// Verify L0 -> L1 pyramid
-	l0Errors := 0
-	for i := uint64(0); i < l0w; i++ {
-		expected := uint64(0)
-		start := i * wordBits
-		for j := uint64(0); j < wordBits && start+j < l1w; j++ {
-			if l1[start+j] != 0 {
-				expected |= 1 << j
-			}
-		}
-		if l0[i] != expected {
-			fs.reportLimited(&l0Errors, errorReportLimit, fs.errorf,
-				"%s: (more L0 errors suppressed)", "%s: L0 word %d mismatch: on-disk 0x%016X, computed 0x%016X",
-				label, i, l0[i], expected)
-		}
-	}
+	// Verify the pyramid: each upper word's bits summarize the
+	// corresponding lower words (a set bit means the summarized
+	// word is nonzero).  One shared check for both pairs.
+	l1Errors := verifySummaryWords(fs, label, "L1", l1, l1w, l2, l2w, wordBits)
+	l0Errors := verifySummaryWords(fs, label, "L0", l0, l0w, l1, l1w, wordBits)
 
 	// Compute actual free count from L2 bitmap
 	computedFree := uint64(0)
@@ -209,4 +165,43 @@ func verifySuperblockFreeCounts(fs *fsckState, totalInodesFound int) {
 				expectedInodes, totalInodesFound)
 		}
 	}
+}
+
+// verifyTrailingBits checks that the bits past @count in the last word
+// of @words are clear: the pyramid masks them so a bit past the tracked
+// entry count can never look like a free block.
+func verifyTrailingBits(fs *fsckState, label, level string, words []uint64, count, wordBits uint64) {
+	tail := count % wordBits
+	if tail == 0 {
+		return
+	}
+	lastWord := words[len(words)-1]
+	mask := (uint64(1) << tail) - 1
+	if lastWord&^mask != 0 {
+		fs.errorf("%s: trailing bits set in last %s word (0x%016X, mask 0x%016X)", label, level, lastWord, mask)
+	}
+}
+
+// verifySummaryWords checks that every word of the upper level (labeled
+// @upperName, @upperW words in @upper) correctly summarizes the
+// corresponding @lowerW words of @lower.  Returns the number of mismatched
+// words for the caller's summary counters.
+func verifySummaryWords(fs *fsckState, label, upperName string, upper []uint64, upperW uint64, lower []uint64, lowerW, wordBits uint64) int {
+	errors := 0
+	for i := uint64(0); i < upperW; i++ {
+		expected := uint64(0)
+		start := i * wordBits
+		for j := uint64(0); j < wordBits && start+j < lowerW; j++ {
+			if lower[start+j] != 0 {
+				expected |= 1 << j
+			}
+		}
+		if upper[i] != expected {
+			fs.reportLimited(&errors, errorReportLimit, fs.errorf,
+				"%s: (more "+upperName+" errors suppressed)",
+				"%s: "+upperName+" word %d mismatch: on-disk 0x%016X, computed 0x%016X",
+				label, i, upper[i], expected)
+		}
+	}
+	return errors
 }

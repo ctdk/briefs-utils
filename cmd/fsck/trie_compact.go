@@ -25,11 +25,10 @@ type compactTrieNode struct {
 
 // compactTriePage is a freshly packed trie page under construction.
 type compactTriePage struct {
-	Block     uint64
-	SlotsUsed uint
-	NextSlot  uint
-	NameOff   uint16
-	Nodes     []*compactTrieNode
+	Block    uint64
+	NextSlot uint
+	NameOff  uint16
+	Nodes    []*compactTrieNode
 }
 
 // compactDirectoryTries rebuilds every directory trie from the entries the
@@ -137,61 +136,61 @@ func insertCompactTrieEntry(root *compactTrieNode, name string, inode uint64, ft
 func packCompactTrie(root *compactTrieNode, blockSize uint64, allocBlock func() (uint64, error)) ([]*compactTriePage, error) {
 	var pages []*compactTriePage
 
+	// assignToPage gives @node the next slot of @p if the slot (and, for
+	// a leaf, its name) fits without overlapping the names already at the
+	// page end; one shared check for the existing-page scan and the fresh
+	// first slot (2026-12-24 audit: the two paths had duplicated it).
+	assignToPage := func(p *compactTriePage, node *compactTrieNode, nameLen, needed uint16) bool {
+		if p.NextSlot >= briefs.TrieSlotsPerBlock {
+			return false
+		}
+		slotEnd := uint16(briefs.TriePageHeaderSize + (p.NextSlot+1)*briefs.TrieSlotSize)
+		// The slot must not overlap with existing names at the page end.
+		if slotEnd > uint16(blockSize)-p.NameOff {
+			return false
+		}
+		// For leaf nodes, the name must also fit without overlapping slots.
+		if nameLen > 0 && p.NameOff+needed > uint16(blockSize)-slotEnd {
+			return false
+		}
+		if nameLen > 0 {
+			node.NameOff = p.NameOff + needed
+			p.NameOff += needed
+		}
+		node.Block = p.Block
+		node.Slot = p.NextSlot
+		p.NextSlot++
+		p.Nodes = append(p.Nodes, node)
+		return true
+	}
+
 	assignNode := func(node *compactTrieNode) error {
 		nameLen := uint16(len(node.Name))
 		needed := nameLen + 2
 
 		for _, p := range pages {
-			if p.NextSlot >= briefs.TrieSlotsPerBlock {
-				continue
+			if assignToPage(p, node, nameLen, needed) {
+				return nil
 			}
-			slotEnd := uint16(briefs.TriePageHeaderSize + (p.NextSlot+1)*briefs.TrieSlotSize)
-			// The slot must not overlap with existing names at the page end.
-			if slotEnd > uint16(blockSize)-p.NameOff {
-				continue
-			}
-			// For leaf nodes, the name must also fit without overlapping slots.
-			if nameLen > 0 && p.NameOff+needed > uint16(blockSize)-slotEnd {
-				continue
-			}
-			if nameLen > 0 {
-				node.NameOff = p.NameOff + needed
-				p.NameOff += needed
-			}
-			node.Block = p.Block
-			node.Slot = p.NextSlot
-			p.NextSlot++
-			p.SlotsUsed++
-			p.Nodes = append(p.Nodes, node)
-			return nil
 		}
 
-		// Need a new page.
+		// Need a new page; its first slot must fit, and a leaf's name
+		// must fit after it.
 		block, err := allocBlock()
 		if err != nil {
 			return fmt.Errorf("allocate trie page: %w", err)
 		}
-		p := &compactTriePage{
-			Block:    block,
-			NextSlot: 0,
-		}
+		p := &compactTriePage{Block: block}
 		slotEnd := uint16(briefs.TriePageHeaderSize + briefs.TrieSlotSize)
-		// The slot must fit and, for leaves, the name must fit too.
 		if slotEnd > uint16(blockSize)-p.NameOff {
 			return fmt.Errorf("trie slot does not fit in a fresh page")
 		}
-		if nameLen > 0 {
-			if p.NameOff+needed > uint16(blockSize)-slotEnd {
-				return fmt.Errorf("name '%s' (%d bytes) too long for a trie page", node.Name, nameLen)
-			}
-			node.NameOff = needed
-			p.NameOff = needed
+		if nameLen > 0 && p.NameOff+needed > uint16(blockSize)-slotEnd {
+			return fmt.Errorf("name '%s' (%d bytes) too long for a trie page", node.Name, nameLen)
 		}
-		node.Block = block
-		node.Slot = 0
-		p.NextSlot = 1
-		p.SlotsUsed = 1
-		p.Nodes = append(p.Nodes, node)
+		if !assignToPage(p, node, nameLen, needed) {
+			return fmt.Errorf("trie slot does not fit in a fresh page")
+		}
 		pages = append(pages, p)
 		return nil
 	}
@@ -235,13 +234,13 @@ func writeCompactTriePages(file *os.File, pages []*compactTriePage, blockSize ui
 		buf := make([]byte, blockSize)
 
 		freeSlots := ^uint64(0)
-		for i := uint(0); i < p.SlotsUsed; i++ {
+		for i := uint(0); i < p.NextSlot; i++ {
 			freeSlots &^= 1 << i
 		}
 		pg := &briefs.TriePage{
 			Magic:       briefs.MagicTriePage,
 			Version:     briefs.TriePageVersion,
-			LiveCount:   uint16(p.SlotsUsed),
+			LiveCount:   uint16(p.NextSlot),
 			FreeNameOff: p.NameOff,
 			FreeSlots:   freeSlots,
 		}
