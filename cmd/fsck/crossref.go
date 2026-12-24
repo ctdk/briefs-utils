@@ -14,8 +14,12 @@ import (
 // every allocated block in the bitmap is referenced by something.
 //
 // The data allocator tracks data-relative block numbers (0 = first block of
-// the data region). The absolute block number of the first data block is
-// TrieNodePoolStart + TrieNodePoolSize.
+// the data region).  The absolute base comes from fs.dataRegionStart() --
+// TrieNodePoolStart + TrieBlocksUsed on every mkfs image, or the explicit
+// DataRegionStart field on a resized volume.  (Do not reintroduce the old
+// "+ TrieNodePoolSize" derivation here: it coincides on mkfs images and
+// goes silently stale after a resize -- the historical drift this comment
+// used to teach.  2026-12-06 audit.)
 func verifyBlockCrossReference(fs *fsckState) {
 	dataRegionStart := fs.dataRegionStart()
 
@@ -303,11 +307,27 @@ func verifyExtentOverlaps(fs *fsckState) {
 	}
 	// Inode table: capacity from the inode allocator header (BlockCount is
 	// the number of inode slots the table was built for), the same bound
-	// verifyInodeTable scans with.
+	// verifyInodeTable scans with -- split across the two regions of a
+	// resized volume (FeatureIncompatITable2): region 1 runs to the EAT
+	// block (the derived boundary the kernel's two-arm formula uses), the
+	// slots beyond it live at inode_table_offset2.  A single linear range
+	// from the table start would cover region 1 plus data-region blocks
+	// and flag valid data extents as table squatters.
 	itStart := fs.sb.InodeTableOffset
 	itEnd := itStart
 	if p := fs.allocatorPool(fs.sb.InodeBMOffset); p.err == nil {
-		itEnd = itStart + (p.hdr.BlockCount*fs.sb.InodeSize+fs.sb.BlockSize-1)/fs.sb.BlockSize
+		total := (p.hdr.BlockCount*fs.sb.InodeSize + fs.sb.BlockSize - 1) / fs.sb.BlockSize
+		region1 := fs.sb.EATOffset - fs.sb.InodeTableOffset
+		if region1 < total {
+			itEnd = itStart + region1
+			if fs.sb.InodeTableOffset2 != 0 {
+				r2End := fs.sb.InodeTableOffset2 + (total - region1)
+				regions = append(regions, region{"inode table region 2",
+					fs.sb.InodeTableOffset2, r2End})
+			}
+		} else {
+			itEnd = itStart + total
+		}
 	}
 	regions = append(regions, region{"inode table", itStart, itEnd})
 

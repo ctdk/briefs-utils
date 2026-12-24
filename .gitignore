@@ -6,6 +6,8 @@
 /fsck.briefs
 /fuse.briefs
 /gendisk
+/resize
+/resize.briefs
 *.exe
 .claude
 CLAUDE.md

@@ -181,3 +181,98 @@ func TestSuperblockUUID(t *testing.T) {
 		}
 	}
 }
+
+// gateImage returns a marshaled, gate-clean superblock the corruption
+// tests below can mutate (NewSuperblock + the resize pairing already
+// exercised by the round-trip test above).
+func gateImage(t *testing.T) []byte {
+	t.Helper()
+	sb, err := NewSuperblock(10000, 4096, 512, 4, "gate", "")
+	if err != nil {
+		t.Fatalf("NewSuperblock: %v", err)
+	}
+	data := sb.MarshalBinary()
+	// ReadSuperblock reads a whole block; the superblock itself is 1K.
+	padded := make([]byte, 4096)
+	copy(padded, data)
+	if _, err := ReadSuperblock(bytes.NewReader(padded), 4096); err != nil {
+		t.Fatalf("clean image must pass the gate: %v", err)
+	}
+	return padded
+}
+
+// mustMarshal marshals a layout for the gate tests.
+func mustMarshal(t *testing.T, sb *SuperblockLayout) *bytes.Reader {
+	t.Helper()
+	data, err := sb.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	padded := make([]byte, 4096)
+	copy(padded, data)
+	return bytes.NewReader(padded)
+}
+
+func TestGatePinsGeometry(t *testing.T) {
+	for name, mutate := range map[string]func(sb *SuperblockLayout){
+		"block_size": func(sb *SuperblockLayout) { sb.BlockSize = 8192 },
+		"inode_size": func(sb *SuperblockLayout) { sb.InodeSize = 256 },
+	} {
+		data := gateImage(t)
+		sb := &SuperblockLayout{}
+		if err := sb.UnmarshalBinary(data); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		mutate(sb)
+		if _, err := ReadSuperblock(mustMarshal(t, sb), 4096); err == nil {
+			t.Errorf("%s: gate accepted a non-4096/512 image", name)
+		}
+	}
+}
+
+func TestGateResizeFieldRanges(t *testing.T) {
+	for name, mutate := range map[string]func(sb *SuperblockLayout){
+		"drs below eat": func(sb *SuperblockLayout) {
+			sb.FeatIncompat |= FeatureIncompatDataStart
+			sb.DataRegionStart = sb.EATOffset - 1
+		},
+		"drs past total": func(sb *SuperblockLayout) {
+			sb.FeatIncompat |= FeatureIncompatDataStart
+			sb.DataRegionStart = sb.TotalBlocks
+		},
+		"it2 below eat": func(sb *SuperblockLayout) {
+			sb.FeatIncompat |= FeatureIncompatITable2
+			sb.InodeTableOffset2 = sb.EATOffset - 1
+		},
+		"it2 past total": func(sb *SuperblockLayout) {
+			sb.FeatIncompat |= FeatureIncompatITable2
+			sb.InodeTableOffset2 = sb.TotalBlocks
+		},
+	} {
+		data := gateImage(t)
+		sb := &SuperblockLayout{}
+		if err := sb.UnmarshalBinary(data); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		mutate(sb)
+		if _, err := ReadSuperblock(mustMarshal(t, sb), 4096); err == nil {
+			t.Errorf("%s: gate accepted an out-of-range resize field", name)
+		}
+	}
+}
+
+func TestGateResizeFieldRangeInBounds(t *testing.T) {
+	// The in-range values must still pass (a resized volume's real
+	// shape): both fields land inside [EATOffset, TotalBlocks).
+	data := gateImage(t)
+	sb := &SuperblockLayout{}
+	if err := sb.UnmarshalBinary(data); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	sb.FeatIncompat |= FeatureIncompatDataStart | FeatureIncompatITable2
+	sb.DataRegionStart = sb.EATOffset + 8
+	sb.InodeTableOffset2 = sb.EATOffset + 16
+	if _, err := ReadSuperblock(mustMarshal(t, sb), 4096); err != nil {
+		t.Errorf("in-range resize fields must pass the gate: %v", err)
+	}
+}

@@ -103,10 +103,15 @@ type BrieFS struct {
 
 	// Replay-private maps (journal_replay.go). Non-nil only during
 	// replayJournal; nil otherwise.
-	xattrFinal map[uint64]uint64 // ino -> final xattr_offset (last JRN_INODE_FULL wins)
-	xattrNext  map[uint64]uint64 // phys xattr block -> next_block link
-	xattrLive  map[uint64]bool   // phys xattr blocks still referenced by a final chain
-	inReplay   bool              // true during replayJournal (trie page-init logging/gating)
+	xattrFinal         map[uint64]uint64 // ino -> final xattr_offset (stamp-wins, kernel replay_xattr_final_set)
+	xattrFinalStamps   map[uint64]uint64 // ino -> stamp that won xattrFinal[ino]
+	xattrNext          map[uint64]uint64 // phys xattr block -> next_block link
+	xattrLive          map[uint64]bool   // phys xattr blocks still referenced by a final chain
+	inReplay           bool              // true during replayJournal (trie page-init logging/gating)
+	replayPins         map[uint64]uint64 // ino -> window-final dir_trie_root (392 pin map)
+	replayPinStamps    map[uint64]uint64 // ino -> stamp that won replayPins[ino]
+	replayTrieRoots    map[uint64]bool   // dedup set of every snapshot dir_trie_root in the window
+	replayTrieExcluded map[uint64]bool   // ABS trie blocks referenced by snapshot/crash-time tries (335)
 	// trieSeeded tracks directories whose partial-page pool has been seeded
 	// from the on-disk trie during replay (trieSeedPool — the kernel's
 	// generic/475 briefs_trie_seed_pool fix, ported for the 073-family
@@ -294,7 +299,14 @@ func Mount(imagePath string, opts MountOptions) error {
 		return fmt.Errorf("open inode allocator: %w", err)
 	}
 
-	dataRegionStart := sb.TrieNodePoolStart + sb.TrieNodePoolSize
+	// Data region base: explicit on resized volumes
+	// (FeatureIncompatDataStart), derived from the allocator pool
+	// position otherwise.  The shared helper keeps kernel/FUSE in
+	// lockstep with the kernel's briefs_data_region_start; the old
+	// local derivation used TrieNodePoolSize, which coincides with
+	// TrieBlocksUsed on every mkfs image but diverges the moment a
+	// resize tool rewrites either field.
+	dataRegionStart := briefs.DataRegionStart(sb)
 
 	bfs := &BrieFS{
 		dev:             dev,

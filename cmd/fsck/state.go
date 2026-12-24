@@ -81,7 +81,12 @@ type repairOptions struct {
 // (the trie node pool ends there). The data allocator tracks data-relative
 // block numbers from this point.
 func (fs *fsckState) dataRegionStart() uint64 {
-	return fs.sb.TrieNodePoolStart + fs.sb.TrieNodePoolSize
+	// Explicit-or-derived, shared with the kernel/FUSE
+	// (briefs.DataRegionStart): a resized volume carries an explicit
+	// base; the old local derivation (TrieNodePoolSize) coincides with
+	// TrieBlocksUsed on every mkfs image but would go stale after a
+	// resize rebuilds the pool.
+	return briefs.DataRegionStart(fs.sb)
 }
 
 // allocDataBlock returns a fresh-block allocator over the repair plan's

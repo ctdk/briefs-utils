@@ -75,16 +75,26 @@ func (b *BrieFS) replayJournal() error {
 
 	// Replay-private state.
 	b.xattrFinal = make(map[uint64]uint64)
+	b.xattrFinalStamps = make(map[uint64]uint64)
 	b.xattrNext = make(map[uint64]uint64)
 	b.xattrLive = make(map[uint64]bool)
+	b.replayPins = make(map[uint64]uint64)
+	b.replayPinStamps = make(map[uint64]uint64)
+	b.replayTrieRoots = make(map[uint64]bool)
+	b.replayTrieExcluded = make(map[uint64]bool)
 	b.trieSeeded = make(map[uint64]bool)
 	b.replayParents = make(map[uint64]*briefs.Inode)
 	b.replayParentsPristine = make(map[uint64][]byte)
 	b.replayTrieBlocks = nil
 	defer func() {
 		b.xattrFinal = nil
+		b.xattrFinalStamps = nil
 		b.xattrNext = nil
 		b.xattrLive = nil
+		b.replayPins = nil
+		b.replayPinStamps = nil
+		b.replayTrieRoots = nil
+		b.replayTrieExcluded = nil
 		b.trieSeeded = nil
 		b.replayParents = nil
 		b.replayParentsPristine = nil
@@ -110,6 +120,22 @@ func (b *BrieFS) replayJournal() error {
 
 	// Build the xattr live-set from the final heads + next links.
 	b.buildXattrLiveSet()
+
+	// Mark every trie-page block reachable from the JRN_INODE_FULL
+	// snapshots' dir_trie_roots as off-limits for the pass-2 pool pop
+	// (port of the kernel's generic/335 fix, journal_replay.c
+	// replay_trie_excluded).  The walk reads crash-time page content,
+	// which no pass-2 mutation has touched yet, so it sees exactly the
+	// references the restores and the crash-time tries will make:
+	// pass-1 has reserved every in-window allocation, and an
+	// in-window-allocated block can only be referenced via a trie
+	// mutation (whose directory necessarily has a snapshot in the
+	// window).  Skipped blocks free the pool to the fallback allocator
+	// instead of being zeroed over a live trie; a directory whose
+	// restore pins a marked block gets it via ADOPTION in
+	// trieCreateRoot, not via a pop (generic/392).  Walk failures skip
+	// that trie's marks only (corrupt content surfaces in pass-2).
+	b.buildReplayTrieExcluded()
 
 	// Pass 2: re-derive tries, restore inode/symlink/xattr blocks.
 	if err := b.walkJournal(false); err != nil {
@@ -163,9 +189,10 @@ func (b *BrieFS) walkJournal(reserveOnly bool) error {
 			// The reserved checkpoint block (journal_end - 1) never carries
 			// replayable records: the write path does not land ordinary
 			// records there, and its content may be stale from a prior mount.
-			// The degenerate start == end visit (clean journal) carries none
-			// either.
-			if cur == checkpointBlk || start == end {
+			// (walkJournal is never entered with start == end -- the clean
+			// journal returns early in replayJournal -- so unlike fsck's
+			// walk, this visitor needs no degenerate-visit case.)
+			if cur == checkpointBlk {
 				return nil
 			}
 
@@ -251,12 +278,42 @@ func (b *BrieFS) applyRecord(rtype uint32, data []byte, reserveOnly bool) error 
 	case briefs.JRN_INODE_FULL:
 		ino := briefs.UnmarshalInodeFullIno(data)
 		if reserveOnly {
-			// Record the inode's final xattr_offset (last-wins) so pass-2's
-			// xattr restore can skip stale content records for freed blocks.
 			raw := briefs.InodeFullRawData(data)
 			if raw != nil {
+				// Stamp-wins, not last-wins (kernel
+				// replay_xattr_final_set, journal_replay.c): the
+				// pass-1 final must not be overwritten by a
+				// later-but-OLDER record either — on a
+				// back-pressure-reordered window (the 455
+				// shape) last-wins restores stale xattr content
+				// onto a freed block.  A ZERO stamp is
+				// unversioned and always wins.
 				xo := binary.LittleEndian.Uint64(raw[offXattrOffset:])
-				b.xattrFinal[ino] = xo
+				stamp := recordStamp(raw)
+				if prev, ok := b.xattrFinalStamps[ino]; !ok ||
+					stamp == 0 || stamp >= prev {
+					b.xattrFinal[ino] = xo
+					b.xattrFinalStamps[ino] = stamp
+				}
+				// Collect the snapshot's dir_trie_root so the
+				// pass boundary can mark its trie's blocks
+				// off-limits for pool reuse (dedup by ref —
+				// drain batches repeat a directory's snapshot
+				// many times over a window).
+				root := binary.LittleEndian.Uint64(raw[offDirTrieRoot:])
+				if !briefs.TrieRefIsNull(root) {
+					b.replayTrieRoots[root] = true
+				}
+				// The pin map is stamp-wins per ino and records
+				// NULL finals too: an emptied directory pins
+				// NULL, and adopting its earlier root would aim
+				// the rebuilt trie at a stale page (kernel
+				// replay_pin_set; see trieCreateRoot adoption).
+				if prev, ok := b.replayPinStamps[ino]; !ok ||
+					stamp == 0 || stamp >= prev {
+					b.replayPins[ino] = root
+					b.replayPinStamps[ino] = stamp
+				}
 			}
 			return nil
 		}
@@ -373,6 +430,41 @@ func (b *BrieFS) buildXattrLiveSet() {
 			block = b.xattrNext[block]
 			visited++
 		}
+	}
+}
+
+// recordStamp reads the snapshot_seq materialization stamp from a raw
+// JRN_INODE_FULL snapshot (0 when the record predates stamps or is short —
+// unversioned, always-wins).
+func recordStamp(raw []byte) uint64 {
+	if len(raw) < int(offSnapshotSeq)+8 {
+		return 0
+	}
+	return binary.LittleEndian.Uint64(raw[offSnapshotSeq:])
+}
+
+// buildReplayTrieExcluded marks every trie-page block reachable from the
+// window's snapshot dir_trie_roots into replayTrieExcluded (ABS blocks), so
+// the pass-2 pool pop never hands a still-referenced block to triePageInit
+// for zeroing.  Port of the kernel's pass-boundary marking
+// (journal_replay.c: briefs_trie_mark_referenced_blocks over
+// j->replay_trie_roots).  The TrieWalker's visited-set and sibling-cap cycle
+// protection stand in for the kernel's visit cap; a walk that fails on
+// corrupt content simply leaves that trie's marks partial (the corruption
+// surfaces in pass-2 anyway).
+func (b *BrieFS) buildReplayTrieExcluded() {
+	for rootRef := range b.replayTrieRoots {
+		w := briefs.NewTrieWalker(b.loadBlock, rootRef)
+		marked := 0
+		for {
+			ref, _, _, _, _, ok := w.Next()
+			if !ok {
+				break
+			}
+			b.replayTrieExcluded[briefs.TrieRefBlock(ref)] = true
+			marked++
+		}
+		rlog("  replay excluded-marking root=%d visited=%d", rootRef, marked)
 	}
 }
 
@@ -545,7 +637,7 @@ func (b *BrieFS) replayInodeFull(ino uint64, data []byte) error {
 			return nil
 		}
 	}
-	copy(buf[off:off+512], raw)
+	copy(buf[off:off+b.inodes.sb.InodeSize], raw)
 	b.saveBlock(blk, buf)
 	return nil
 }

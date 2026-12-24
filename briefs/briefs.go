@@ -136,7 +136,7 @@ const (
 
 	// Superblock reserved area padding. Matches _BRIEFS_SUPER_RESERVED in
 	// briefs.h in the kernel module.
-	BrieFSSuperReserved = 648
+	BrieFSSuperReserved = 624
 
 	// Size of the superblock in bytes. This matches the expectation on the
 	// C side of things. The golang side treating the superblock as being
@@ -175,13 +175,18 @@ const (
 	// major and patch are declaration-only.
 	BrieFSMajorVersion = 0
 	BrieFSMinorVersion = 9
-	BrieFSPatchVersion = 7
+	BrieFSPatchVersion = 8
 
 	// feature_incompat bits (superblock FeatIncompat field). A clean break gates
 	// the on-disk format: mkfs sets the bits for the features it writes;
 	// ReadSuperblock rejects an image whose incompat bits are not all understood.
 	// The v0.9.0 B+ tree extent index is the first one.
 	FeatureIncompatBtree = 0x0000000000000001 // B+ tree extent index (v0.9.0)
+	// Resize-campaign bits (kernel briefs_format.h; resize-tool-plan.md):
+	// set only by the offline resize tool together with their explicit
+	// superblock fields.
+	FeatureIncompatDataStart uint64 = 0x0000000000000002 // explicit DataRegionStart
+	FeatureIncompatITable2          = 0x0000000000000004 // inode table region 2
 )
 
 // constants for mkfs.briefs

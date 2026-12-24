@@ -38,7 +38,20 @@ func runVerificationPass(fs *fsckState, blockSize, inodeSize uint64) int {
 	inodeTableStart := sb.InodeTableOffset
 	var inodeTableBlocks uint64
 	if p := fs.allocatorPool(sb.InodeBMOffset); p.err != nil {
-		fs.errorf("read inode allocator header: %v", p.err)
+		fs.errorf("read inode allocator header: %v (table scan falls back to the superblock geometry)", p.err)
+		// Superblock-derived bounds so the scan-all fallback in
+		// verifyInodeTable actually scans: region 1 ends where the EAT
+		// begins, region 2 (when present) cannot extend past the journal
+		// window.  Each difference is guarded -- a corrupt superblock
+		// must not underflow into a multi-exabyte scan.  (The old code
+		// left inodeTableBlocks at 0 here, so even without the nil-deref
+		// the advertised fallback scanned nothing.)
+		if sb.EATOffset > sb.InodeTableOffset {
+			inodeTableBlocks = sb.EATOffset - sb.InodeTableOffset
+		}
+		if sb.InodeTableOffset2 != 0 && sb.JournalOffset > sb.InodeTableOffset2 {
+			inodeTableBlocks += sb.JournalOffset - sb.InodeTableOffset2
+		}
 	} else {
 		inodeTableBlocks = (p.hdr.BlockCount*sb.InodeSize + blockSize - 1) / blockSize
 	}

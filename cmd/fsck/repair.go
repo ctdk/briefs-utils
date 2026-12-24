@@ -24,9 +24,18 @@ func runRepair(fs *fsckState, blockSize uint64, totalInodes int, opts *repairOpt
 	if dataRegionStart > fs.sb.TotalBlocks {
 		return fmt.Errorf("data region start %d exceeds total blocks %d", dataRegionStart, fs.sb.TotalBlocks)
 	}
-	dataBlockCount := fs.sb.TotalBlocks - dataRegionStart
-	if fs.sb.JournalOffset > dataRegionStart {
-		dataBlockCount = fs.sb.JournalOffset - dataRegionStart
+	// The data region size is the superblock's data_blocks -- NOT
+	// journal_offset - data_region_start, which is only accidentally
+	// equal on mkfs images (data abuts the journal there).  After a
+	// resize the arena (rebuilt allocator pool, mode-I inode pyramid,
+	// inode-table region 2) lies between the data region end and the
+	// relocated journal; sizing the pool to the journal would mark
+	// those live metadata blocks free and let post-repair allocation
+	// land on top of them (2026-12-06 audit).
+	dataBlockCount := fs.sb.DataBlocks
+	if dataRegionStart+dataBlockCount > fs.sb.TotalBlocks {
+		return fmt.Errorf("data region %d+%d exceeds total blocks %d",
+			dataRegionStart, dataBlockCount, fs.sb.TotalBlocks)
 	}
 
 	if opts.RebuildAllocator {
