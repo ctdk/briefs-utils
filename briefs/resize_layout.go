@@ -44,7 +44,7 @@ type ResizeLayout struct {
 
 	// OldDataBlocks / NewDataBlocks: data region size before and after.
 	OldDataBlocks uint64
-	NewDataBlocks  uint64
+	NewDataBlocks uint64
 
 	// NewFreeDataBlocks: the flipped sb's free count (old free +
 	// extension size).
@@ -60,7 +60,7 @@ type ResizeLayout struct {
 
 	// NewPoolStart / NewPoolBlocks: the rebuilt allocator pool, placed
 	// at the top of the arena abutting the new journal.
-	NewPoolStart uint64
+	NewPoolStart  uint64
 	NewPoolBlocks uint64
 
 	// NewJournalStart: the relocated journal (journal_blocks is kept;
@@ -92,7 +92,7 @@ type ResizeLayout struct {
 
 	// NewInodePyramidStart / NewInodePyramidBlocks: the rebuilt inode
 	// bitmap pyramid (carried used bits, new capacity) in the arena.
-	NewInodePyramidStart uint64
+	NewInodePyramidStart  uint64
 	NewInodePyramidBlocks uint64
 
 	// NewITable2Start / NewITable2Blocks: the second inode-table
@@ -215,8 +215,10 @@ func ComputeResizeLayoutInodes(sb *SuperblockLayout, newTotalBlocks, journalBloc
 			return nil, fmt.Errorf("target size leaves no room for new data (journal+pool exactly fill the arena)")
 		}
 		newData = oldData + extension
-		b := NewDataAllocBuilder(newData)
-		newPool := b.NbBlocks()
+		// Pool geometry is a pure function of the entry count -- no
+		// builder needed (2026-12-06 audit: the loop built a full
+		// pyramid per iteration just to ask NbBlocks()).
+		newPool := AllocPoolBlocks(newData)
 		if newPool == poolBlocks {
 			lay := &ResizeLayout{
 				OldTotalBlocks:    sb.TotalBlocks,
@@ -255,10 +257,13 @@ func ComputeResizeLayoutInodes(sb *SuperblockLayout, newTotalBlocks, journalBloc
 // usedInodesEstimate is a cheap cross-check of the sb's free-inode
 // count against the derived region-1 capacity: mkfs set free_inodes =
 // capacity - used, so capacity = free + used implies
-// free + (capacity - free) == capacity; used is not stored, so the
-// estimate reconstructs it from the pyramid's perspective.  The tool
-// verifies the real numbers against the on-disk pyramid header; this
-// only catches a grossly inconsistent sb.
+// free + (capacity - free) == capacity -- a tautology by
+// construction: the sum always equals region 1's capacity whenever
+// free <= capacity, so the "inconsistent" branch can only fire on a
+// superblock whose FreeInodes exceeds region 1's capacity (a grossly
+// corrupt sb).  It CANNOT catch a wrong-but-plausible free count --
+// the tool verifies the real numbers against the on-disk pyramid
+// header (2026-12-06 audit: the old comment overstated this).
 func usedInodesEstimate(sb *SuperblockLayout) uint64 {
 	capacity := Region1Inodes(sb)
 	if sb.FreeInodes > capacity {

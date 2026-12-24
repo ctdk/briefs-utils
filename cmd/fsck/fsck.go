@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/ctdk/briefs-utils/device"
 	"github.com/ctdk/briefs-utils/briefs"
+	"github.com/ctdk/briefs-utils/device"
 	"github.com/ctdk/briefs-utils/manpage"
 	"github.com/urfave/cli/v3"
 )
@@ -59,11 +59,11 @@ func parseRepairOptions(list string) (*repairOptions, error) {
 
 func main() {
 	app := &cli.Command{
-		Name:     "fsck.briefs",
-		Usage:    "Check and repair a BrieFS filesystem",
-		ArgsUsage: "DEVICE",
-		UsageText: "fsck.briefs [global options] DEVICE",
-		Version:  briefs.VersionStr,
+		Name:            "fsck.briefs",
+		Usage:           "Check and repair a BrieFS filesystem",
+		ArgsUsage:       "DEVICE",
+		UsageText:       "fsck.briefs [global options] DEVICE",
+		Version:         briefs.VersionStr,
 		HideHelpCommand: true,
 		Description: "Check and, with --repair, fix a BrieFS filesystem on " +
 			"DEVICE.  fsck.briefs verifies journal-record and B+ tree checksums, " +

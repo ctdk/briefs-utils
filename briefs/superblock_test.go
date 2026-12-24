@@ -215,8 +215,8 @@ func mustMarshal(t *testing.T, sb *SuperblockLayout) *bytes.Reader {
 
 func TestGatePinsGeometry(t *testing.T) {
 	for name, mutate := range map[string]func(sb *SuperblockLayout){
-		"block_size":  func(sb *SuperblockLayout) { sb.BlockSize = 8192 },
-		"inode_size":  func(sb *SuperblockLayout) { sb.InodeSize = 256 },
+		"block_size": func(sb *SuperblockLayout) { sb.BlockSize = 8192 },
+		"inode_size": func(sb *SuperblockLayout) { sb.InodeSize = 256 },
 	} {
 		data := gateImage(t)
 		sb := &SuperblockLayout{}

@@ -96,7 +96,7 @@ type Journal struct {
 	allocSyncer AllocatorSyncer
 	metaSyncer  MetaSyncer
 	dataDrainer DataDrainer
-	wbFlusher  WBFlusher
+	wbFlusher   WBFlusher
 }
 
 // NewJournal initializes a Journal from an already-loaded superblock and an

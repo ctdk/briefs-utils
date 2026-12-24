@@ -189,9 +189,10 @@ func (b *BrieFS) walkJournal(reserveOnly bool) error {
 			// The reserved checkpoint block (journal_end - 1) never carries
 			// replayable records: the write path does not land ordinary
 			// records there, and its content may be stale from a prior mount.
-			// The degenerate start == end visit (clean journal) carries none
-			// either.
-			if cur == checkpointBlk || start == end {
+			// (walkJournal is never entered with start == end -- the clean
+			// journal returns early in replayJournal -- so unlike fsck's
+			// walk, this visitor needs no degenerate-visit case.)
+			if cur == checkpointBlk {
 				return nil
 			}
 
@@ -636,7 +637,7 @@ func (b *BrieFS) replayInodeFull(ino uint64, data []byte) error {
 			return nil
 		}
 	}
-	copy(buf[off:off+512], raw)
+	copy(buf[off:off+b.inodes.sb.InodeSize], raw)
 	b.saveBlock(blk, buf)
 	return nil
 }

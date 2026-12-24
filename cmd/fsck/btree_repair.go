@@ -276,12 +276,12 @@ func btreeCollectExtents(fs *fsckState, ino, root, blockSize uint64) (extents []
 // is skipped by WalkBtree so its node blocks are NOT recorded as freeable and
 // its extents are NOT collected, matching the prior hand-rolled policy.
 type btreeCollector struct {
-	fs           *fsckState
-	ino          uint64
-	extents      []briefs.Extent
+	fs            *fsckState
+	ino           uint64
+	extents       []briefs.Extent
 	oldNodeBlocks []uint64
-	leafCount    int
-	lost         bool
+	leafCount     int
+	lost          bool
 }
 
 func (c *btreeCollector) onFault(block uint64, err error) {

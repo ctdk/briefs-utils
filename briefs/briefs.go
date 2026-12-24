@@ -186,7 +186,7 @@ const (
 	// set only by the offline resize tool together with their explicit
 	// superblock fields.
 	FeatureIncompatDataStart uint64 = 0x0000000000000002 // explicit DataRegionStart
-	FeatureIncompatITable2   = 0x0000000000000004 // inode table region 2
+	FeatureIncompatITable2          = 0x0000000000000004 // inode table region 2
 )
 
 // constants for mkfs.briefs

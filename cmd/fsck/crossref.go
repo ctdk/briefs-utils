@@ -14,8 +14,12 @@ import (
 // every allocated block in the bitmap is referenced by something.
 //
 // The data allocator tracks data-relative block numbers (0 = first block of
-// the data region). The absolute block number of the first data block is
-// TrieNodePoolStart + TrieNodePoolSize.
+// the data region).  The absolute base comes from fs.dataRegionStart() --
+// TrieNodePoolStart + TrieBlocksUsed on every mkfs image, or the explicit
+// DataRegionStart field on a resized volume.  (Do not reintroduce the old
+// "+ TrieNodePoolSize" derivation here: it coincides on mkfs images and
+// goes silently stale after a resize -- the historical drift this comment
+// used to teach.  2026-12-06 audit.)
 func verifyBlockCrossReference(fs *fsckState) {
 	dataRegionStart := fs.dataRegionStart()
 

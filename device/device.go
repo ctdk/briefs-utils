@@ -12,25 +12,25 @@ import (
 )
 
 type BlockDevice struct {
-	Path 		string
-	size 		int64
-	blocksize 	uint64
+	Path      string
+	size      int64
+	blocksize uint64
 }
 
 func GetDevice(path string, blocksize uint64) (*BlockDevice, error) {
-		d, err := os.Open(path)
-		if err != nil {
-			return nil, fmt.Errorf("error opening device %s: %w", path, err)
-		}
-		defer d.Close()
+	d, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("error opening device %s: %w", path, err)
+	}
+	defer d.Close()
 
-		// Err if it isn't a block device? Or perhaps if it isn't a block device
-		// or a file?
+	// Err if it isn't a block device? Or perhaps if it isn't a block device
+	// or a file?
 
-		pos, err := d.Seek(0, io.SeekEnd)
-		if err != nil {
-			return nil, fmt.Errorf("error seeking to the end of %s: %w", path, err)
-		}
+	pos, err := d.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, fmt.Errorf("error seeking to the end of %s: %w", path, err)
+	}
 
 	// is pos is 0 or somehow negative, that's definitely wrong
 	if pos <= 0 {
@@ -124,4 +124,3 @@ func resolveLoopBackingFile(loopDev string) string {
 	}
 	return strings.TrimSpace(string(data))
 }
-

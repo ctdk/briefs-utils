@@ -3,9 +3,18 @@
 //
 // The algorithm is two-phase and crash-atomic at the superblock flip:
 //
-//	Phase A -- build the new structures in the arena (every write goes
-//	to blocks the OLD layout's total_blocks bound makes invisible, so a
-//	crash anywhere in phase A leaves the old filesystem fully valid):
+//	Phase A -- build the new structures in the arena.  A crash
+//	anywhere in phase A leaves the old filesystem fully valid, but
+//	NOT because the writes are invisible to the old total_blocks
+//	bound (the 2026-12-06 audit caught this header claiming that):
+//	on a small grow the arena's bottom (the new journal region)
+//	lands INSIDE the old journal window, which the old bound covers.
+//	The actual protection is the empty-journal precheck
+//	(log_start == log_end, enforced before phase A runs): with the
+//	window empty, no pre-flip consumer reads the old journal's
+//	content (replay walks nothing, and the next checkpoint
+//	overwrites the block), so overwriting it is harmless.  Every
+//	write outside that window is genuinely beyond the old bound.
 //	  A1. zero the new journal region at the new tail
 //	  A2. build the new allocator pool there (carry the old allocation
 //	      bits, extend with free, recompute L0/L1 and counts)
@@ -38,9 +47,9 @@ import (
 
 func main() {
 	cmd := &cli.Command{
-		Name:    "resize.briefs",
-		Usage:   "grow a BrieFS volume offline (see manpage for the crash-atomicity contract)",
-		Version: briefs.VersionStr,
+		Name:      "resize.briefs",
+		Usage:     "grow a BrieFS volume offline (see manpage for the crash-atomicity contract)",
+		Version:   briefs.VersionStr,
 		UsageText: "resize.briefs [global options] DEVICE",
 		Description: "Grow a BrieFS volume offline.  The tool relocates the " +
 			"journal to the new tail, rebuilds the allocator pool in the freed " +
@@ -91,7 +100,7 @@ func main() {
 			},
 			&cli.BoolFlag{
 				Name:  "stats",
-				Usage:  "print verbose block accounting",
+				Usage: "print verbose block accounting",
 			},
 			&cli.BoolFlag{
 				Name:   "generate-man-page",
@@ -256,14 +265,14 @@ func run(ctx context.Context, cmd *cli.Command) error {
 			return fmt.Errorf("write initial checkpoint at block %d: %w", checkpointBlock, err)
 		}
 	}
-	_, oldL2, hdr, err := readOldDataPool(f, sb)
+	oldL2, _, err := readOldDataPool(f, sb)
 	if err != nil {
 		return err
 	}
-	if hdr.BlockCount != sb.DataBlocks {
-		return fmt.Errorf("allocator tracks %d blocks but superblock says %d: run fsck first",
-			hdr.BlockCount, sb.DataBlocks)
-	}
+	// BlockCount and FreeCount agreement with the superblock was
+	// verified by preflight (and its FreeCount extension) before any
+	// phase-A write; re-checking here duplicated it (2026-12-06
+	// audit D4).
 	pool := lay.BuildResizedDataPool(oldL2)
 	blocks := pool.WriteBlocks()
 	for i, blk := range blocks {
@@ -276,7 +285,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	// (the 467 phantom-iget rule) on a grown device's stale blocks.
 	var inodePool *briefs.AllocBuilder
 	if lay.NewInodeCount != 0 {
-		_, oldInodeL2, inodeHdr, err := readInodePyramid(f, sb)
+		oldInodeL2, inodeHdr, err := readInodePyramid(f, sb)
 		if err != nil {
 			return err
 		}
@@ -372,7 +381,7 @@ func openUnexclusively(devPath string) (*os.File, error) {
 // match the superblock (the tool never repairs), and both pyramids'
 // magic must be intact.
 func preflight(f *os.File, sb *briefs.SuperblockLayout) error {
-	if _, _, hdr, err := readOldDataPool(f, sb); err != nil {
+	if _, hdr, err := readOldDataPool(f, sb); err != nil {
 		return fmt.Errorf("data allocator: %w", err)
 	} else if hdr.BlockCount != sb.DataBlocks {
 		return fmt.Errorf("allocator tracks %d blocks but superblock says %d: run fsck first",
@@ -393,24 +402,25 @@ func preflight(f *os.File, sb *briefs.SuperblockLayout) error {
 	return nil
 }
 
-func readOldDataPool(f *os.File, sb *briefs.SuperblockLayout) (l0, l2 []uint64, hdr *briefs.AllocHeader, err error) {
+func readOldDataPool(f *os.File, sb *briefs.SuperblockLayout) (l2 []uint64, hdr *briefs.AllocHeader, err error) {
 	// The data pool's location is the trie_node_pool_start field (the
 	// kernel's briefs_alloc_init reads it from there; see the resize
-	// plan's layout facts).
+	// plan's layout facts).  Only the L2 words and the header are
+	// needed (the carry reads allocated bits from L2).
 	_, _, l2, hdr, err = briefs.ReadAllocatorBitmap(f, sb.TrieNodePoolStart, sb.BlockSize)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return nil, l2, hdr, nil
+	return l2, hdr, nil
 }
 
 // readInodePyramid reads the inode bitmap pyramid's L2 and header.
-func readInodePyramid(f *os.File, sb *briefs.SuperblockLayout) (l0, l2 []uint64, hdr *briefs.AllocHeader, err error) {
+func readInodePyramid(f *os.File, sb *briefs.SuperblockLayout) (l2 []uint64, hdr *briefs.AllocHeader, err error) {
 	_, _, l2, hdr, err = briefs.ReadAllocatorBitmap(f, sb.InodeBMOffset, sb.BlockSize)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return nil, l2, hdr, nil
+	return l2, hdr, nil
 }
 
 // inodeTarget resolves --inodes / --inode-ratio into the target total
@@ -564,8 +574,6 @@ func verify(f *os.File, nsb *briefs.SuperblockLayout, lay *briefs.ResizeLayout, 
 	return nil
 }
 
-
-
 func printLayout(sb *briefs.SuperblockLayout, lay *briefs.ResizeLayout, stats bool) {
 	fmt.Printf("resizing %d -> %d blocks:\n", sb.TotalBlocks, lay.NewTotalBlocks)
 	fmt.Printf("  data region:      %d -> %d blocks (start %d unchanged)\n",
@@ -589,4 +597,3 @@ func printLayout(sb *briefs.SuperblockLayout, lay *briefs.ResizeLayout, stats bo
 		fmt.Printf("  resize_seq:       %d -> %d\n", sb.ResizeSeq, lay.ResizeSeq)
 	}
 }
-

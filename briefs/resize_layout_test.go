@@ -1,8 +1,8 @@
 package briefs
 
 import (
-	"testing"
 	"strings"
+	"testing"
 )
 
 // mkLayout builds a small synthetic pre-resize superblock: the same
@@ -10,22 +10,22 @@ import (
 // with derived (zero) DataRegionStart like every real mkfs image.
 func mkResizeSB(totalBlocks, dataBlocks uint64) *SuperblockLayout {
 	sb := &SuperblockLayout{
-		Magic:       MagicSuperblock,
-		MinorVer:    BrieFSMinorVersion,
-		TotalBlocks: totalBlocks,
-		DataBlocks:  dataBlocks,
-		BlockSize:   4096,
-		InodeSize:   512,
+		Magic:        MagicSuperblock,
+		MinorVer:     BrieFSMinorVersion,
+		TotalBlocks:  totalBlocks,
+		DataBlocks:   dataBlocks,
+		BlockSize:    4096,
+		InodeSize:    512,
 		FeatIncompat: FeatureIncompatBtree,
 		// front: sb | ibm(1) | itable(2) | eat(1) | pool(4) => data at 8
-		InodeBMOffset:    1,
-		InodeBMBlocks:   1,
-		InodeTableOffset: 2,
-		EATOffset:        4,
+		InodeBMOffset:     1,
+		InodeBMBlocks:     1,
+		InodeTableOffset:  2,
+		EATOffset:         4,
 		TrieNodePoolStart: 5,
 		TrieNodePoolSize:  4,
-		TrieBlocksUsed:   4,
-		TrieRootBlock:    5,
+		TrieBlocksUsed:    4,
+		TrieRootBlock:     5,
 	}
 	sb.JournalOffset = totalBlocks - 64
 	sb.JournalBlocks = 64

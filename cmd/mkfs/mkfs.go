@@ -7,8 +7,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/ctdk/briefs-utils/device"
 	"github.com/ctdk/briefs-utils/briefs"
+	"github.com/ctdk/briefs-utils/device"
 	"github.com/ctdk/briefs-utils/manpage"
 	"github.com/urfave/cli/v3"
 )
@@ -64,11 +64,11 @@ var offBlockSignatures = []fsSignature{
 
 func main() {
 	app := &cli.Command{
-		Name:     "mkfs.briefs",
-		Usage:    "Create a new BrieFS filesystem",
-		ArgsUsage: "DEVICE",
-		UsageText: "mkfs.briefs [global options] DEVICE",
-		Version:  briefs.VersionStr,
+		Name:            "mkfs.briefs",
+		Usage:           "Create a new BrieFS filesystem",
+		ArgsUsage:       "DEVICE",
+		UsageText:       "mkfs.briefs [global options] DEVICE",
+		Version:         briefs.VersionStr,
 		HideHelpCommand: true,
 		Description: "Create a new BrieFS filesystem on DEVICE.  BrieFS is an " +
 			"extents-and-tries Linux filesystem.  mkfs.briefs writes the on-disk " +
@@ -98,49 +98,49 @@ func main() {
 				Usage:  "write the section-8 man page to man/man8/mkfs.briefs.8 and exit",
 			},
 			&cli.Int64Flag{
-				Name:     "size",
-				Aliases:  []string{"s"},
-				Value:    0,
-				Usage:    "filesystem size in blocks",
+				Name:    "size",
+				Aliases: []string{"s"},
+				Value:   0,
+				Usage:   "filesystem size in blocks",
 			},
 			&cli.IntFlag{
-				Name:     "block-size",
-				Aliases:  []string{"b"},
-				Value:    4096,
-				Usage:    "block size in bytes",
+				Name:    "block-size",
+				Aliases: []string{"b"},
+				Value:   4096,
+				Usage:   "block size in bytes",
 			},
 			&cli.IntFlag{
-				Name:     "inode-size",
-				Aliases:  []string{"I"},
-				Value:    512,
-				Usage:    "inode size in bytes",
+				Name:    "inode-size",
+				Aliases: []string{"I"},
+				Value:   512,
+				Usage:   "inode size in bytes",
 			},
 			&cli.IntFlag{
-				Name:     "journal-size",
-				Aliases:  []string{"j"},
-				Value:    0,
-				Usage:    "journal size in blocks (0 = auto: scale with volume size)",
+				Name:    "journal-size",
+				Aliases: []string{"j"},
+				Value:   0,
+				Usage:   "journal size in blocks (0 = auto: scale with volume size)",
 			},
 			&cli.StringFlag{
-				Name:     "label",
-				Aliases:  []string{"L"},
-				Value:    "BRIEFS",
-				Usage:    "filesystem label",
+				Name:    "label",
+				Aliases: []string{"L"},
+				Value:   "BRIEFS",
+				Usage:   "filesystem label",
 			},
 			&cli.IntFlag{
-				Name:     "inode-ratio",
-				Value:    8,
-				Usage:    "blocks per inode (one inode per N blocks)",
+				Name:  "inode-ratio",
+				Value: 8,
+				Usage: "blocks per inode (one inode per N blocks)",
 			},
 			&cli.StringFlag{
-				Name: "uuid",
+				Name:    "uuid",
 				Aliases: []string{"U"},
-				Usage: "Specify a UUID for the new volume.",
+				Usage:   "Specify a UUID for the new volume.",
 			},
 			&cli.BoolFlag{
-				Name:     "force",
-				Aliases:  []string{"f"},
-				Usage:    "force overwrite of an existing filesystem",
+				Name:    "force",
+				Aliases: []string{"f"},
+				Usage:   "force overwrite of an existing filesystem",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -312,8 +312,8 @@ func main() {
 			journalOffset := uint64(totalBlocks) - journalBlocks
 
 			if journalOffset < nextBlock {
-				return fmt.Errorf("filesystem too small: metadata needs %d blocks up to block %d, journal at %d",
-					nextBlock, journalOffset-1, journalOffset)
+				return fmt.Errorf("filesystem too small: metadata needs blocks up to %d, journal starts at %d",
+					nextBlock-1, journalOffset)
 			}
 
 			// --- Build superblock ---
@@ -322,8 +322,11 @@ func main() {
 				return err
 			}
 			sb.Lay.DataBlocks = finalDataBlocks
-			sb.Lay.FreeDataBlks = finalDataBlocks
-			sb.Lay.FreeInodes = estInodes - 1 // -1 for root inode
+			// FreeDataBlks/FreeInodes are set once below, after the
+			// root trie and inode allocations are known (the stores
+			// here were dead: unconditionally overwritten at the
+			// final-superblock update before any marshaling in
+			// between -- 2026-12-06 audit).
 
 			sb.Lay.InodeBMOffset = inodeBMOffset
 			sb.Lay.InodeBMBlocks = inodeBMBlocks
@@ -449,10 +452,10 @@ func main() {
 			trieBlock := make([]byte, blockSize)
 			// Page header, via the shared codec (TriePageHeaderSize = 20 bytes).
 			if err := briefs.WriteTriePage(trieBlock, &briefs.TriePage{
-				Magic:      briefs.MagicTriePage,
-				Version:    briefs.TriePageVersion,
-				LiveCount:  1,
-				FreeSlots:  ^uint64(1), // slot 0 allocated, rest free
+				Magic:       briefs.MagicTriePage,
+				Version:     briefs.TriePageVersion,
+				LiveCount:   1,
+				FreeSlots:   ^uint64(1), // slot 0 allocated, rest free
 				FreeNameOff: 0,
 			}); err != nil {
 				return fmt.Errorf("build root trie page: %w", err)

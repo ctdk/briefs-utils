@@ -206,7 +206,7 @@ func TestFsckTreeBackedFile(t *testing.T) {
 	// We use data blocks 100..108 (data-relative 10..18) for the file content
 	// and block 110 (data-relative 20) as the B-tree root leaf.
 	const (
-		rootLeafAbs   = uint64(110)
+		rootLeafAbs    = uint64(110)
 		dataStartAbs   = uint64(100)
 		rootLeafRelBit = uint64(20) // data-relative block of the root leaf
 	)
@@ -215,18 +215,18 @@ func TestFsckTreeBackedFile(t *testing.T) {
 	// 0..8, physical blocks 100..108. A single leaf holds up to 126 extents,
 	// so 9 fits with no split.
 	leafBuf := make([]byte, 4096)
-	binary.LittleEndian.PutUint32(leafBuf[0:], briefs.BtreeMagic) // magic
+	binary.LittleEndian.PutUint32(leafBuf[0:], briefs.BtreeMagic)    // magic
 	binary.LittleEndian.PutUint32(leafBuf[4:], briefs.BtreeFlagLeaf) // flags: leaf
-	binary.LittleEndian.PutUint16(leafBuf[8:], 0)  // level 0 = leaf
-	binary.LittleEndian.PutUint16(leafBuf[10:], 9) // num_keys
-	binary.LittleEndian.PutUint64(leafBuf[16:], 0) // next_leaf (offset 16; 0 = no next leaf; bytes 12-15 are header padding)
+	binary.LittleEndian.PutUint16(leafBuf[8:], 0)                    // level 0 = leaf
+	binary.LittleEndian.PutUint16(leafBuf[10:], 9)                   // num_keys
+	binary.LittleEndian.PutUint64(leafBuf[16:], 0)                   // next_leaf (offset 16; 0 = no next leaf; bytes 12-15 are header padding)
 	for i := 0; i < 9; i++ {
 		off := briefs.BtreeHeaderSize + i*32
-		binary.LittleEndian.PutUint64(leafBuf[off:], uint64(i))          // offset
+		binary.LittleEndian.PutUint64(leafBuf[off:], uint64(i))                // offset
 		binary.LittleEndian.PutUint64(leafBuf[off+8:], dataStartAbs+uint64(i)) // phys
-		binary.LittleEndian.PutUint64(leafBuf[off+16:], 1)              // len
-		binary.LittleEndian.PutUint32(leafBuf[off+24:], 0)             // flags
-		binary.LittleEndian.PutUint32(leafBuf[off+28:], 0)             // pad
+		binary.LittleEndian.PutUint64(leafBuf[off+16:], 1)                     // len
+		binary.LittleEndian.PutUint32(leafBuf[off+24:], 0)                     // flags
+		binary.LittleEndian.PutUint32(leafBuf[off+28:], 0)                     // pad
 	}
 	leafChecksum := briefs.ComputeChainChecksum(leafBuf, 4096)
 	binary.LittleEndian.PutUint64(leafBuf[briefs.BtreeChecksumOffset:], leafChecksum)
@@ -417,7 +417,7 @@ func TestFsckRepairRefusesCorruptBtree(t *testing.T) {
 
 	// Same layout as TestFsckTreeBackedFile (see that test for the rationale).
 	const (
-		rootLeafAbs   = uint64(110)
+		rootLeafAbs    = uint64(110)
 		dataStartAbs   = uint64(100)
 		rootLeafRelBit = uint64(20)
 	)
@@ -759,8 +759,8 @@ func TestFsckCompactTrieNameLenField(t *testing.T) {
 	binary.LittleEndian.PutUint32(page[4:], briefs.TriePageVersion)
 	binary.LittleEndian.PutUint16(page[8:], 2) // live_count
 	nameOff := writeTrieName(page, 4096, name)
-	binary.LittleEndian.PutUint16(page[10:], nameOff) // free_name_off
-	binary.LittleEndian.PutUint64(page[12:], ^(uint64(1<<0)|uint64(1<<1))) // slots 0,1 used
+	binary.LittleEndian.PutUint16(page[10:], nameOff)                        // free_name_off
+	binary.LittleEndian.PutUint64(page[12:], ^(uint64(1<<0) | uint64(1<<1))) // slots 0,1 used
 	leafRef := briefs.TrieMakeRef(rootTrieBlock, 1)
 	writeTrieNode(page, 0, leafRef, 0, 0, 0, 0, 0, briefs.NodeTypeInterm, 0, 0, 0, 1)
 	writeTrieNode(page, 1, 0, 0, targetIno, uint16(len(name)+2), nameOff,
@@ -1747,11 +1747,11 @@ func prepareBtree2Fixture(t *testing.T) string {
 	}
 
 	leaf0 := make([]byte, 4096)
-	buildBtree2Leaf(leaf0, 30, 0, 120, 211)  // offsets 0..29, phys 120..149, next=leaf1
+	buildBtree2Leaf(leaf0, 30, 0, 120, 211) // offsets 0..29, phys 120..149, next=leaf1
 	leaf1 := make([]byte, 4096)
 	buildBtree2Leaf(leaf1, 30, 30, 150, 212) // offsets 30..59, phys 150..179, next=leaf2
 	leaf2 := make([]byte, 4096)
-	buildBtree2Leaf(leaf2, 30, 60, 180, 0)   // offsets 60..89, phys 180..209, next=0
+	buildBtree2Leaf(leaf2, 30, 60, 180, 0) // offsets 60..89, phys 180..209, next=0
 	idx := make([]byte, 4096)
 	buildBtree2Idx(idx, 1, []uint64{210, 211}, []uint64{30, 60}, 212)
 
@@ -1855,9 +1855,9 @@ func TestFsckBtreeStructuralChecks(t *testing.T) {
 	// Leaf1 first extent offset @ BtreeHeaderSize+0*32 = 24.
 	// Leaf level field @ 8 (uint16).
 	type fault struct {
-		name    string
-		inject  func(t *testing.T, imgPath string)
-		want    []string
+		name   string
+		inject func(t *testing.T, imgPath string)
+		want   []string
 	}
 	faults := []fault{
 		{
