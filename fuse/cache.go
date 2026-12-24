@@ -64,12 +64,13 @@ func (b *BrieFS) loadBlock(block uint64) ([]byte, error) {
 
 // saveBlock stores a block's working buffer in the cache and marks it dirty.
 // It is idempotent and accepts the same slice loadBlock returned (in-place
-// edits are already visible); the call just records the dirty bit.  Returns a
-// nil error so call sites mirror the direct WriteBlock shape.
-func (b *BrieFS) saveBlock(block uint64, buf []byte) error {
+// edits are already visible); the call just records the dirty bit.  The two
+// map assignments cannot fail, so this returns nothing -- the old
+// always-nil error let 13 call sites carry unreachable rollback branches
+// (2026-12-24 audit).
+func (b *BrieFS) saveBlock(block uint64, buf []byte) {
 	b.cache[block] = buf
 	b.cacheDirty[block] = true
-	return nil
 }
 
 // flushCacheToDevice writes every dirty cached block to the device and

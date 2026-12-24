@@ -290,10 +290,7 @@ func (b *BrieFS) triePageInit(depth, byteVal, nodeType uint8) (uint64, error) {
 	}
 	putSlot(buf, 0, slot)
 
-	if err := b.saveBlock(block, buf); err != nil {
-		b.dataAlloc.FreeBlock(rel)
-		return 0, err
-	}
+	b.saveBlock(block, buf)
 	// Journal the trie-page allocation (absolute block) so replay reserves it.
 	if err := b.journal.WriteRecord(briefs.JRN_TRIE_ALLOC,
 		(&briefs.JrnTrieAlloc{Block: block, Op: 0}).Marshal()); err != nil {
@@ -393,9 +390,7 @@ func (b *BrieFS) trieAllocNode(nameLen int) (uint64, error) {
 		}
 		putPage(buf, pg)
 		putSlot(buf, slot, s)
-		if err := b.saveBlock(block, buf); err != nil {
-			return 0, err
-		}
+		b.saveBlock(block, buf)
 		ref = briefs.TrieMakeRef(block, slot)
 		// Keep the page in the pool only if it still has free slots.
 		if pg.FreeSlots != 0 {
@@ -430,9 +425,7 @@ func (b *BrieFS) trieAllocNode(nameLen int) (uint64, error) {
 		reserveNameHeap(pg, s, nameSize)
 		putPage(buf, pg)
 		putSlot(buf, 0, s)
-		if err := b.saveBlock(block, buf); err != nil {
-			return 0, err
-		}
+		b.saveBlock(block, buf)
 	}
 	return r, nil
 }
@@ -468,7 +461,8 @@ func (b *BrieFS) trieFreeNode(ref uint64) error {
 			b.addPartial(block)
 		}
 		putPage(buf, pg)
-		return b.saveBlock(block, buf)
+		b.saveBlock(block, buf)
+		return nil
 	}
 
 	// Page is empty: the parent no longer references the block, so it is
@@ -516,9 +510,7 @@ func (b *BrieFS) trieStoreName(ref uint64, name string) error {
 			// (kernel parity: trie_page_compact_names marks the
 			// buffer dirty even when its caller still fails).
 			putPage(buf, pg)
-			if serr := b.saveBlock(block, buf); serr != nil {
-				return serr
-			}
+			b.saveBlock(block, buf)
 		}
 		return err
 	}
@@ -527,7 +519,8 @@ func (b *BrieFS) trieStoreName(ref uint64, name string) error {
 		s.NameOffset = 0
 		putPage(buf, pg)
 		putSlot(buf, slot, s)
-		return b.saveBlock(block, buf)
+		b.saveBlock(block, buf)
+		return nil
 	}
 	nameLen, err := briefs.WriteTrieName(buf, s.NameOffset, name)
 	if err != nil {
@@ -536,7 +529,8 @@ func (b *BrieFS) trieStoreName(ref uint64, name string) error {
 	s.NameLen = nameLen
 	putPage(buf, pg)
 	putSlot(buf, slot, s)
-	return b.saveBlock(block, buf)
+	b.saveBlock(block, buf)
+	return nil
 }
 
 // trieLinkChild links a child into the parent's sibling chain and bumps the
@@ -550,7 +544,8 @@ func (b *BrieFS) trieLinkChild(parent, child uint64) error {
 		pnode.FirstChild = child
 		pnode.ChildCount++
 		putSlot(pbuf, uint(briefs.TrieRefSlot(parent)), pnode)
-		return b.saveBlock(briefs.TrieRefBlock(parent), pbuf)
+		b.saveBlock(briefs.TrieRefBlock(parent), pbuf)
+		return nil
 	}
 	// Walk to the last sibling (capped at briefs.TrieSiblingMax: a
 	// next_sibling back-edge aborts with an error instead of spinning
@@ -570,16 +565,15 @@ func (b *BrieFS) trieLinkChild(parent, child uint64) error {
 		if briefs.TrieRefIsNull(lnode.NextSibling) {
 			lnode.NextSibling = child
 			putSlot(lbuf, uint(briefs.TrieRefSlot(last)), lnode)
-			if err := b.saveBlock(briefs.TrieRefBlock(last), lbuf); err != nil {
-				return err
-			}
+			b.saveBlock(briefs.TrieRefBlock(last), lbuf)
 			break
 		}
 		last = lnode.NextSibling
 	}
 	pnode.ChildCount++
 	putSlot(pbuf, uint(briefs.TrieRefSlot(parent)), pnode)
-	return b.saveBlock(briefs.TrieRefBlock(parent), pbuf)
+	b.saveBlock(briefs.TrieRefBlock(parent), pbuf)
+	return nil
 }
 
 // trieCreateChild allocates a child node, sets its depth/byte_val/node_type,
@@ -599,10 +593,7 @@ func (b *BrieFS) trieCreateChild(parent uint64, depth, byteVal, nodeType uint8, 
 	cnode.ByteVal = byteVal
 	cnode.NodeType = nodeType
 	putSlot(cbuf, uint(briefs.TrieRefSlot(child)), cnode)
-	if err := b.saveBlock(briefs.TrieRefBlock(child), cbuf); err != nil {
-		_ = b.trieFreeNode(child)
-		return 0, err
-	}
+	b.saveBlock(briefs.TrieRefBlock(child), cbuf)
 	if err := b.trieLinkChild(parent, child); err != nil {
 		_ = b.trieFreeNode(child)
 		return 0, err
@@ -659,13 +650,12 @@ func (b *BrieFS) trieUnlinkChild(parent, childPrev, child uint64) error {
 		}
 		pnode2.NextSibling = next
 		putSlot(pvbuf, uint(briefs.TrieRefSlot(childPrev)), pnode2)
-		if err := b.saveBlock(briefs.TrieRefBlock(childPrev), pvbuf); err != nil {
-			return err
-		}
+		b.saveBlock(briefs.TrieRefBlock(childPrev), pvbuf)
 	}
 	pnode.ChildCount--
 	putSlot(pbuf, uint(briefs.TrieRefSlot(parent)), pnode)
-	return b.saveBlock(briefs.TrieRefBlock(parent), pbuf)
+	b.saveBlock(briefs.TrieRefBlock(parent), pbuf)
+	return nil
 }
 
 // trieRelinkSibling repoints the link to @oldChild — the parent's FirstChild
@@ -693,7 +683,8 @@ func (b *BrieFS) trieRelinkSibling(pnode *briefs.TrieSlot, oldChild, newRef uint
 		if wnode.NextSibling == oldChild {
 			wnode.NextSibling = newRef
 			putSlot(wbuf, uint(briefs.TrieRefSlot(w)), wnode)
-			return b.saveBlock(briefs.TrieRefBlock(w), wbuf)
+			b.saveBlock(briefs.TrieRefBlock(w), wbuf)
+			return nil
 		}
 		w = wnode.NextSibling
 	}
@@ -714,7 +705,8 @@ func (b *BrieFS) commitLeafSlot(buf []byte, ref uint64, nodeType uint8, ino uint
 	node.FType = ftype
 	node.Inode = ino
 	putSlot(buf, uint(briefs.TrieRefSlot(ref)), node)
-	return b.saveBlock(briefs.TrieRefBlock(ref), buf)
+	b.saveBlock(briefs.TrieRefBlock(ref), buf)
+	return nil
 }
 
 // commitLeafNode stores @name on the trie node @ref (page buffer @buf) and
@@ -746,9 +738,7 @@ func (b *BrieFS) trieSplitLeaf(cur, child uint64, pos int, bval uint8, name stri
 		lnode.NodeType = briefs.NodeTypeInterm | briefs.NodeStatusLeaf
 		lnode.Depth = uint8(pos + 1)
 		putSlot(lbuf, uint(briefs.TrieRefSlot(child)), lnode)
-		if err := b.saveBlock(briefs.TrieRefBlock(child), lbuf); err != nil {
-			return 0, err
-		}
+		b.saveBlock(briefs.TrieRefBlock(child), lbuf)
 		return child, nil
 	}
 
@@ -767,9 +757,7 @@ func (b *BrieFS) trieSplitLeaf(cur, child uint64, pos int, bval uint8, name stri
 		return 0, err
 	}
 	putSlot(gbuf, uint(briefs.TrieRefSlot(cur)), gnode)
-	if err := b.saveBlock(briefs.TrieRefBlock(cur), gbuf); err != nil {
-		return 0, err
-	}
+	b.saveBlock(briefs.TrieRefBlock(cur), gbuf)
 
 	// Link the old leaf as the internal node's child.
 	ibuf, inode, err := b.trieRead(internal)
@@ -778,9 +766,7 @@ func (b *BrieFS) trieSplitLeaf(cur, child uint64, pos int, bval uint8, name stri
 		inode.NextSibling = oldSibling
 		inode.ChildCount = 1
 		putSlot(ibuf, uint(briefs.TrieRefSlot(internal)), inode)
-		if err := b.saveBlock(briefs.TrieRefBlock(internal), ibuf); err != nil {
-			return 0, err
-		}
+		b.saveBlock(briefs.TrieRefBlock(internal), ibuf)
 	}
 
 	// If split at the last byte, store the new name on the internal node.
@@ -869,9 +855,7 @@ func (b *BrieFS) trieAdoptRoot(pinRef uint64) (bool, error) {
 		NodeType: briefs.NodeTypeInterm,
 	})
 
-	if err := b.saveBlock(block, buf); err != nil {
-		return false, err
-	}
+	b.saveBlock(block, buf)
 	// The page reaches the device through the same deferred-metadata
 	// drain as every other replay trie page (flushCacheToDevice before
 	// pass 3); later records that traverse into it read through the
@@ -1007,7 +991,8 @@ func (b *BrieFS) TrieUpdateEntry(di *briefs.Inode, name string, newIno uint64, n
 					cnode.Inode = newIno
 					cnode.FType = newType
 					putSlot(cbuf, uint(briefs.TrieRefSlot(child)), cnode)
-					return b.saveBlock(briefs.TrieRefBlock(child), cbuf)
+					b.saveBlock(briefs.TrieRefBlock(child), cbuf)
+					return nil
 				}
 			}
 			return syscall.ENOENT
@@ -1060,11 +1045,10 @@ func (b *BrieFS) TrieRemove(di *briefs.Inode, name string) error {
 				cnode.NodeType &^= briefs.NodeStatusLeaf
 				putSlot(cbuf, uint(briefs.TrieRefSlot(child)), cnode)
 				if hasChildren {
-					return b.saveBlock(briefs.TrieRefBlock(child), cbuf)
+					b.saveBlock(briefs.TrieRefBlock(child), cbuf)
+					return nil
 				}
-				if err := b.saveBlock(briefs.TrieRefBlock(child), cbuf); err != nil {
-					return err
-				}
+				b.saveBlock(briefs.TrieRefBlock(child), cbuf)
 				if err := b.trieUnlinkChild(cur, childPrev, child); err != nil {
 					return err
 				}
@@ -1120,9 +1104,7 @@ func (b *BrieFS) collapseAncestry(di *briefs.Inode, ancestry []uint64, anc int) 
 		_ = b.trieRelinkSibling(pnode, check, cnode.NextSibling)
 		pnode.ChildCount--
 		putSlot(pbuf, uint(briefs.TrieRefSlot(pblk)), pnode)
-		if err := b.saveBlock(briefs.TrieRefBlock(pblk), pbuf); err != nil {
-			return err
-		}
+		b.saveBlock(briefs.TrieRefBlock(pblk), pbuf)
 		if err := b.trieFreeNode(check); err != nil {
 			return err
 		}

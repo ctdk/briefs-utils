@@ -361,11 +361,7 @@ func (b *BrieFS) createNamedInode(parentIno uint64, name string, mode, uid, gid 
 			abs := b.dataRegionStart + rel
 			buf := make([]byte, b.blockSize)
 			copy(buf, symlinkTarget)
-			if err := b.saveBlock(abs, buf); err != nil {
-				b.dataAlloc.FreeBlock(rel)
-				abort()
-				return nil, err
-			}
+			b.saveBlock(abs, buf)
 			if err := b.journalExtentAlloc(child.InodeNumber, 0, abs, 1); err != nil {
 				b.dataAlloc.FreeBlock(rel)
 				abort()
