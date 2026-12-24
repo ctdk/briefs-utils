@@ -226,28 +226,9 @@ func (b *BrieFS) removeRenameTarget(newParent *briefs.Inode, newParentIno uint64
 	} else {
 		target.Nlinks--
 	}
-	stampCtime(target)
-	if err := b.writeInodeCached(target); err != nil {
-		return err
-	}
-	if err := b.journalInodeFull(target); err != nil {
-		return err
-	}
-	if target.Nlinks == 0 {
-		if target.IsDir() && target.DirTrieRoot != 0 {
-			if err := b.trieFreeNode(target.DirTrieRoot); err != nil {
-				return err
-			}
-			target.DirTrieRoot = 0
-		}
-		if err := b.freeInodeData(target); err != nil {
-			return err
-		}
-		if err := b.FreeInode(targetIno); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Rename replacement uses JRN_INODE_FULL; retireRemovedInode keeps
+	// that explicit and owns the target's ctime, persist, and teardown.
+	return b.retireRemovedInode(targetIno, target, true)
 }
 
 // finishCrossDirMove applies the inode-side effects shared by the plain and

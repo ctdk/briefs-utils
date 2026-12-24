@@ -466,6 +466,49 @@ func (b *BrieFS) symlinkInDir(parentIno uint64, name string, target string, uid,
 // FUSE bridge has no VFS inode cache.  Locking: the global dir lock + the parent
 // and child inode-block locks (parent then child; the global lock serializes
 // dir ops so the order cannot deadlock).
+// retireRemovedInode applies the target-side effects after a directory entry
+// was removed and its journal DEL record committed: stamp ctime, persist the
+// inode, journal that change, and reclaim an inode that reached nlink 0.
+//
+// @journalFull selects the caller's journal contract: rename replacement
+// uses JRN_INODE_FULL (it can change the target's parent/trie fields), while
+// unlink/rmdir uses JRN_INODE_UPDATE.  The entry removal, its parent-side
+// nlink/size updates, and the DEL record's ordering stay in the callers
+// (2026-12-24 cleanup audit, batch 8).
+func (b *BrieFS) retireRemovedInode(targetIno uint64, target *briefs.Inode, journalFull bool) error {
+	stampCtime(target)
+	if err := b.writeInodeCached(target); err != nil {
+		return err
+	}
+	if journalFull {
+		if err := b.journalInodeFull(target); err != nil {
+			return err
+		}
+	} else if err := b.journalInodeUpdate(target); err != nil {
+		return err
+	}
+
+	// If the target is now unreferenced, free its data extents, its trie (for
+	// a dir), and its inode.  The entry DEL record is already committed, so
+	// the JRN_EXTENT_FREE records here cannot be committed without it (a
+	// partial commit never frees blocks the on-disk inode still references).
+	if target.Nlinks == 0 {
+		if target.IsDir() && target.DirTrieRoot != 0 {
+			if err := b.trieFreeNode(target.DirTrieRoot); err != nil {
+				return err
+			}
+			target.DirTrieRoot = 0
+		}
+		if err := b.freeInodeData(target); err != nil {
+			return err
+		}
+		if err := b.FreeInode(targetIno); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *BrieFS) unlinkInDir(parentIno uint64, name string, isRmdir bool) (err error) {
 	if b.frozen() {
 		return syscall.EROFS
@@ -542,43 +585,10 @@ func (b *BrieFS) unlinkInDir(parentIno uint64, name string, isRmdir bool) (err e
 	} else {
 		child.Nlinks--
 	}
-	// Bump the target's ctime: an nlink change is a metadata change
-	// (generic/755).
-	stampCtime(child)
-	if err := b.writeInodeCached(child); err != nil {
+	// Persist and journal the target's ctime/nlink change and reclaim an
+	// unreferenced inode.  unlink/rmdir uses JRN_INODE_UPDATE.
+	if err := b.retireRemovedInode(childIno, child, false); err != nil {
 		return err
-	}
-	// Journal the child nlink/ctime change.
-	if err := b.journalInodeUpdate(child); err != nil {
-		return err
-	}
-
-	// If the child is now unreferenced, free its data extents, its trie (for a
-	// dir), and its inode.  The JRN_DIR_UPDATE(del) above is already journaled,
-	// so the JRN_EXTENT_FREE records here cannot be committed without the entry
-	// removal (a partial commit never frees blocks the on-disk inode still
-	// references).
-	if child.Nlinks == 0 {
-		// For a removed directory, free its own trie root page.  The kernel
-		// does this at evict time (briefs_evict_inode); the FUSE bridge has no
-		// VFS inode cache, so free it here.  An emptied directory's trie is
-		// just the root page (TrieRemove's collapse already freed any entry
-		// pages and may have cleared DirTrieRoot to 0; if so, nothing to do).
-		// A directory that never held entries still has its mkdir-time root
-		// page allocated, so this is what reclaims it.
-		if isRmdir && child.DirTrieRoot != 0 {
-			if err := b.trieFreeNode(child.DirTrieRoot); err != nil {
-				return err
-			}
-			child.DirTrieRoot = 0
-		}
-		// Free the file's data blocks + btree nodes (no-op for dirs/inline).
-		if err := b.freeInodeData(child); err != nil {
-			return err
-		}
-		if err := b.FreeInode(childIno); err != nil {
-			return err
-		}
 	}
 
 	// Update the parent: size shrinks by the entry prefix + name length; nlink
