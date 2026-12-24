@@ -265,49 +265,42 @@ func ReadAllocatorBitmap(r io.ReaderAt, poolBlock, blockSize uint64) (l0, l1, l2
 
 	wordsPerBlock := blockSize / 8
 
-	// Read L0 blocks
+	// One level reader for all three levels (2026-12-24 audit: the
+	// allocate/read/decode loops had triplicated).  The levels sit
+	// contiguously after the header: L0, then L1, then L2.
+	l0, err = readAllocLevel(r, poolBlock+1, hdr.L0Words, wordsPerBlock, blockSize, "L0")
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	l0Blocks := (hdr.L0Words + wordsPerBlock - 1) / wordsPerBlock
-	l0 = make([]uint64, hdr.L0Words)
-	for i := uint64(0); i < l0Blocks; i++ {
-		buf := make([]byte, blockSize)
-		if _, err := r.ReadAt(buf, int64((poolBlock+1+i)*blockSize)); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("read L0 block %d: %w", poolBlock+1+i, err)
-		}
-		start := i * wordsPerBlock
-		for j := uint64(0); j < wordsPerBlock && start+j < hdr.L0Words; j++ {
-			l0[start+j] = binary.LittleEndian.Uint64(buf[j*8:])
-		}
+	l1, err = readAllocLevel(r, poolBlock+1+l0Blocks, hdr.L1Words, wordsPerBlock, blockSize, "L1")
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
-
-	// Read L1 blocks
-	l1Start := poolBlock + 1 + l0Blocks
 	l1Blocks := (hdr.L1Words + wordsPerBlock - 1) / wordsPerBlock
-	l1 = make([]uint64, hdr.L1Words)
-	for i := uint64(0); i < l1Blocks; i++ {
-		buf := make([]byte, blockSize)
-		if _, err := r.ReadAt(buf, int64((l1Start+i)*blockSize)); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("read L1 block %d: %w", l1Start+i, err)
-		}
-		start := i * wordsPerBlock
-		for j := uint64(0); j < wordsPerBlock && start+j < hdr.L1Words; j++ {
-			l1[start+j] = binary.LittleEndian.Uint64(buf[j*8:])
-		}
-	}
-
-	// Read L2 blocks
-	l2Start := l1Start + l1Blocks
-	l2Blocks := (hdr.L2Words + wordsPerBlock - 1) / wordsPerBlock
-	l2 = make([]uint64, hdr.L2Words)
-	for i := uint64(0); i < l2Blocks; i++ {
-		buf := make([]byte, blockSize)
-		if _, err := r.ReadAt(buf, int64((l2Start+i)*blockSize)); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("read L2 block %d: %w", l2Start+i, err)
-		}
-		start := i * wordsPerBlock
-		for j := uint64(0); j < wordsPerBlock && start+j < hdr.L2Words; j++ {
-			l2[start+j] = binary.LittleEndian.Uint64(buf[j*8:])
-		}
+	l2, err = readAllocLevel(r, poolBlock+1+l0Blocks+l1Blocks, hdr.L2Words, wordsPerBlock, blockSize, "L2")
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
 
 	return
+}
+
+// readAllocLevel reads one allocator-pyramid level starting at absolute
+// block @start: a whole number of blocks holding @words little-endian
+// u64s, the last block clipped.  @label names the level in error text.
+func readAllocLevel(r io.ReaderAt, start, words, wordsPerBlock, blockSize uint64, label string) ([]uint64, error) {
+	out := make([]uint64, words)
+	blocks := (words + wordsPerBlock - 1) / wordsPerBlock
+	for i := uint64(0); i < blocks; i++ {
+		buf := make([]byte, blockSize)
+		if _, err := r.ReadAt(buf, int64((start+i)*blockSize)); err != nil {
+			return nil, fmt.Errorf("read %s block %d: %w", label, start+i, err)
+		}
+		base := i * wordsPerBlock
+		for j := uint64(0); j < wordsPerBlock && base+j < words; j++ {
+			out[base+j] = binary.LittleEndian.Uint64(buf[j*8:])
+		}
+	}
+	return out, nil
 }
