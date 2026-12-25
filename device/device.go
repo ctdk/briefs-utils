@@ -58,11 +58,10 @@ func (bd *BlockDevice) Blocks() int64 {
 // CheckMounted verifies that the given path is not currently mounted.
 // It returns nil if the path is safe to use, or an error if it is mounted.
 //
-// The check works by reading /proc/mounts and comparing the realpath of the
-// given path against the device fields of each mount entry.  For block devices
-// it also checks the device number.  For loop devices it resolves the backing
-// file.  For regular files it checks whether the file is used as a loop device
-// backing.
+// The check reads /proc/mounts and compares the cleaned absolute path against
+// each mount entry's device field.  For loop devices it also resolves the
+// backing file from sysfs and compares that path.  This is a path/loop-backing
+// check: it does not resolve arbitrary symlinks or compare device numbers.
 func CheckMounted(path string) error {
 	// Resolve the real path, handling symlinks and relative paths.
 	realPath, err := resolvePath(path)

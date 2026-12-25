@@ -7,13 +7,15 @@
 // compatible with the kernel's on-disk format so a volume written by the FUSE
 // bridge can be mounted and replayed by the kernel module after a crash.
 //
-// Durability model: the FUSE bridge has no buffer cache, so the kernel's
-// "mark_buffer_dirty + lazy flush" becomes direct file.WriteAt into the
-// backing file's page cache, and "sync_blockdev" becomes file.Sync()
-// (fdatasync of the whole backing file).  The commit-before-flush ordering is
-// preserved: a journal block is written and log_end advanced + the superblock
-// persisted BEFORE the metadata referenced by the records is flushed, so
-// replay can re-derive any metadata that did not reach disk.
+// Durability model: the kernel's "mark_buffer_dirty + lazy flush" becomes
+// file.WriteAt into the backing file's page cache (the FUSE bridge also keeps
+// a per-op block cache).  Standalone users (tests, fsck, mkfs) sync with
+// file.Sync; the FUSE bridge installs WBFlusher, which uses
+// sync_file_range over just the blocks written since the last flush.  The
+// commit-before-flush ordering is preserved: a journal block is written and
+// log_end advanced + the superblock persisted BEFORE the metadata referenced
+// by the records is flushed, so replay can re-derive any metadata that did not
+// reach disk.
 
 package briefs
 
@@ -47,8 +49,9 @@ type AllocatorSyncer interface {
 	RefreshFreeCounts()
 
 	// SyncAllocators writes both (data and inode) allocator bitmap pools to
-	// disk.  Expensive; called only at checkpoint, mirroring the kernel's
-	// briefs_alloc_sync() pair.  Without this, a back-pressure checkpoint
+	// disk.  Expensive; called at checkpoint and by ordinary sync when the
+	// pools are dirty, mirroring the kernel's briefs_alloc_sync() pair.
+	// Without this, a back-pressure checkpoint
 	// mid-burst advances log_start past the JRN_TRIE_ALLOC/JRN_INODE_ALLOC
 	// records while the on-disk bitmap still fails to mark those blocks
 	// allocated (generic/040/041 hardlink-storm family).
@@ -409,9 +412,9 @@ func (j *Journal) syncLocked(checkpoint bool) error {
 	// already retired by that checkpoint).  The kernel takes this path in the
 	// empty state too, which is harmless there because the kernel only syncs
 	// the journal on explicit fsync/sync_fs/DIRSYNC (dir.c:25 rejects
-	// per-create syncs as far too slow).  This bridge syncs per op, so firing
-	// in the empty state would full-checkpoint EVERY op (~6 device fsyncs
-	// each -- the fuse 63-HANG throughput family).  Gate on
+	// per-create syncs as far too slow).  The bridge coalesces writes between
+	// commits, so an empty-ring checkpoint would add a full checkpoint to an
+	// otherwise cheap commit -- the fuse 63-HANG throughput family.  Gate on
 	// blocksSinceCheckpoint: 0 positions advanced since the last checkpoint
 	// means the ring is empty and the write is safe.
 	if !j.inCheckpoint && j.writePos == j.sb.JournalLogStart &&

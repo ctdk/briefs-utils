@@ -233,7 +233,8 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("internal error: computed superblock failed its own gate: %w", err)
 	}
 
-	// Phase A: the arena (all writes are invisible to the old layout).
+	// Phase A: the arena (the header above documents why overwriting the
+	// old journal window is safe after the empty-journal precheck).
 	if err := zeroRange(f, lay.NewJournalStart, lay.JournalBlocks); err != nil {
 		return fmt.Errorf("zero new journal: %w", err)
 	}

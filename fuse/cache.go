@@ -74,7 +74,7 @@ func (b *BrieFS) saveBlock(block uint64, buf []byte) {
 }
 
 // flushCacheToDevice writes every dirty cached block to the device and
-// fdatasyncs once, then drops the op cache.  This is the write-through
+// calls dev.Sync once, then drops the op cache.  This is the write-through
 // variant used where the blocks must reach the disk immediately: journal
 // replay at mount (before any deferral exists).  Mutating ops use
 // mergeCache instead.
@@ -236,10 +236,10 @@ func (b *BrieFS) reclaimPendingFrees() bool {
 
 // freeBlockNow returns a data block to the in-memory allocator immediately,
 // for the paths that free right after their own journal sync committed the
-// freeing records (commitExtentChange, the xattr chain rewrite).  The
-// deferred-content clearing deferBlockFree does applies here too: a freed
-// btree node's stale deferred copy must not shadow or clobber the block's
-// next owner.
+// freeing records (commitExtentChange, the xattr chain rewrite).  Unlike
+// deferBlockFree (which deliberately keeps deferred content for replay),
+// this path DELETES the block's deferred copy: a freed btree node's stale
+// copy must not shadow or clobber the block's next owner.
 func (b *BrieFS) freeBlockNow(abs uint64) {
 	b.dirtyMu.Lock()
 	delete(b.dirtyBlocks, abs)
@@ -383,11 +383,12 @@ func (b *BrieFS) DrainPendingData() error {
 	return nil
 }
 
-// flushDirtyMeta drains the deferred-metadata map and fdatasyncs.  Used by
-// the sync entry points that can run with a clean journal (the records were
-// committed by an earlier sync but this deferred content merged after it):
-// Fsync must make the deferred blocks durable even when journal.Sync is a
-// no-op, and unmount must never leave blocks unsaved in daemon memory.
+// flushDirtyMeta drains the deferred-metadata map via SyncMeta and waits for
+// the just-written ranges with FlushPendingWB.  Used by the sync entry points
+// that can run with a clean journal (the records were committed by an earlier
+// sync but this deferred content merged after it): Fsync must make the
+// deferred blocks durable even when journal.Sync is a no-op, and unmount must
+// never leave blocks unsaved in daemon memory.
 func (b *BrieFS) flushDirtyMeta() error {
 	b.dirtyMu.Lock()
 	pending := len(b.dirtyBlocks) > 0
