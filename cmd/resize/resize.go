@@ -62,7 +62,10 @@ func main() {
 			"inodes keep their addresses.  The resize is crash-atomic at the " +
 			"superblock flip: an interruption before the flip leaves the " +
 			"old layout fully valid; after it the new layout is durable.  " +
-			"Shrinking is not supported.",
+			"Shrinking is not supported, and a data-only grow of an " +
+			"inode-extended volume is refused (region 2 of the inode table " +
+			"is absolutely addressed and lies in the growth path; re-run " +
+			"with --inodes on a fresh layout instead).",
 		Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {
 			if c.Bool("generate-man-page") {
 				return ctx, nil

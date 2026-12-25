@@ -41,7 +41,40 @@ re-review refactor series at byte-identical per-test status, and the
 > kernel module **removed** so any residual kernel mount fails loudly instead
 > of silently succeeding.
 
-## Current status (2026-09-20)
+## Current status (2026-12-25)
+
+The bridge closed the 09-06→09-20 campaign series at 349/33/0 (full
+record below), then received three December fixes from the 2026-12
+code audit that the 09-20 record predates — all backports of kernel
+crash-replay corruption fixes that had never been ported to the
+bridge (audit commits e23dfed-era, shipped with the cleanup campaign):
+
+* **generic/335 (trie-block exclusion set)** — kernel pass-1 marks
+  every snapshot-reachable trie block and the pool pop skips them;
+  the bridge popped LIFO with no exclusion check, so bridge crash
+  recovery could zero a page a restored snapshot still pointed at.
+* **generic/392 (pin-map adoption)** — the kernel adopts the pinned
+  root page when re-derivation rebuilds an empty trie; the bridge
+  always allocated a fresh page, orphaning re-derived entries.
+* **stamp-wins xattr finals** — the kernel's replay_xattr_final_set
+  orders by snapshot stamp; the bridge was last-wins, restoring stale
+  xattr content on reordered kernel-written journals.
+
+The same cleanup round also consolidated the inode-slot writes and
+the unlink/rename retirement paths (behavior-preserving; the full Go
+suite and the replay regression tests green throughout).
+
+**Latest validation (2026-12-25, the replay-oriented subset —
+003 029 030 032 321 322 547 640 475 011, fsck after each test):**
+11 PASS / 1 FAIL / 1 NOT RUN, 0 hang. The fail is generic/003, the
+pre-existing atime-maintenance gap (below); the not-run is generic/032
+(xfs_io fiemap prerequisite — the historic FUSE NOT-RUN family).
+generic/475 — skipped in every kernel-gate full run — PASSES against
+the bridge. No full-suite FUSE run has happened since the backports;
+the subset covers exactly the replay paths they changed, and the
+remaining honest gap is the atime fix plus that pending full re-run.
+
+## Full-suite record (2026-09-20)
 
 Full generic suite (793 tests, kernel module removed, one mkfs/mount per
 test via the wrappers). The seven most recent full runs:

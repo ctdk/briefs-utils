@@ -33,7 +33,7 @@ resize.briefs
 
 .SH DESCRIPTION
 .PP
-Grow a BrieFS volume offline.  The tool relocates the journal to the new tail, rebuilds the allocator pool in the freed space, and appends the old journal region plus the new space to the data region -- the data region start never moves.  With --inodes it also extends the inode map: the inode bitmap pyramid is rebuilt with the new capacity and the inodes beyond region 1 land in a second, zeroed table region (inode_table_offset2, the ITABLE2 incompat bit) so existing inodes keep their addresses.  The resize is crash-atomic at the superblock flip: an interruption before the flip leaves the old layout fully valid; after it the new layout is durable.  Shrinking is not supported.
+Grow a BrieFS volume offline.  The tool relocates the journal to the new tail, rebuilds the allocator pool in the freed space, and appends the old journal region plus the new space to the data region -- the data region start never moves.  With --inodes it also extends the inode map: the inode bitmap pyramid is rebuilt with the new capacity and the inodes beyond region 1 land in a second, zeroed table region (inode_table_offset2, the ITABLE2 incompat bit) so existing inodes keep their addresses.  The resize is crash-atomic at the superblock flip: an interruption before the flip leaves the old layout fully valid; after it the new layout is durable.  Shrinking is not supported, and a data-only grow of an inode-extended volume is refused (region 2 of the inode table is absolutely addressed and lies in the growth path; re-run with --inodes on a fresh layout instead).
 
 .PP
 \fBUsage\fP:

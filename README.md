@@ -22,7 +22,7 @@ USAGE:
    mkfs.briefs [global options] DEVICE
 
 VERSION:
-   v0.9.7
+   v0.9.8
 
 DESCRIPTION:
    Create a new BrieFS filesystem on DEVICE.  BrieFS is an extents-and-tries Linux filesystem.  mkfs.briefs writes the on-disk v0.9.0 format: a packed directory-trie layout, a B+ tree extent index for files with more than eight extents, and a user_flags inode field exposing chattr/lsattr flags (sync, dirsync, immutable, append-only, nodump, noatime). The on-disk format includes a per-inode snapshot sequence stamp (in the reserved tail of the 512-byte inode image) that orders journal-record replay against inode-table slots; mkfs zeroes it, which replay treats as unversioned/always-apply.
@@ -43,7 +43,7 @@ GLOBAL OPTIONS:
 fsck.briefs
 -----------
 
-The idea with `fsck.briefs` is that it will repair broken, mangled, and mutilated BrieFS volumes. It performs a growing list of consistency checks, including CRC32C verification of journal records and B+ tree extent index nodes, structural validation of those B+ trees (high-key monotonicity, child-pointer range/level, leaf prev/next linkage, cross-leaf key ordering, extent-count agreement), validation of the packed directory trie pages used by BrieFS 0.7.0+, validation of inode extended-attribute chains (magic, header version, used_size, CRC32C, entry bounds, continuation blocks, and chain length/loop detection), validation of inode `generation` and `user_flags` values, and preservation of the `user_flags` field used for chattr/lsattr flags.
+The idea with `fsck.briefs` is that it will repair broken, mangled, and mutilated BrieFS volumes. It performs a growing list of consistency checks, including CRC32C verification of journal records and B+ tree extent index nodes, structural validation of those B+ trees (high-key monotonicity, child-pointer range/level, leaf prev/next linkage, cross-leaf key ordering, extent-count agreement), validation of the packed directory trie pages used by BrieFS 0.7.0+, validation of inode extended-attribute chains (magic, header version, used_size, CRC32C, entry bounds, continuation blocks, and chain length/loop detection), validation of inode `generation` and `user_flags` values, and preservation of the `user_flags` field used for chattr/lsattr flags. On resized volumes it additionally validates the resize layout: the explicit `data_region_start` and `inode_table_offset2` superblock fields must be paired with their incompat bits and inside the volume, region 2 must contain nothing but the table (with every free slot zeroed — stale inode magic there is the phantom-iget hazard), and file extents must not overlap either table region.
 
 Repairs are organized into phases, selectable with `--repair-only` (comma-separated):
 
@@ -67,7 +67,7 @@ USAGE:
    fsck.briefs [global options] DEVICE
 
 VERSION:
-   v0.9.7
+   v0.9.8
 
 DESCRIPTION:
    Check and, with --repair, fix a BrieFS filesystem on DEVICE.  fsck.briefs verifies journal-record and B+ tree checksums, validates directory-trie pages, inode extended-attribute chains, and inode link counts, and can rebuild the allocator bitmaps and B+ tree extent indexes, compact directory tries, and repair link counts.  Repairs are phased and selectable with --repair-only.
@@ -99,15 +99,37 @@ rebuilt at the new capacity while the inodes beyond the first table region
 land in a second, zeroed table region (`inode_table_offset2`, gated by an
 incompat bit), so existing inode numbers — and NFS generation-based file
 handles — stay valid. The resize is crash-atomic at the superblock flip: an
-interruption before the flip leaves the old layout fully valid (the arena
-writes are invisible to the old bounds), after it the new layout is durable.
+interruption before the flip leaves the old layout fully valid (the
+empty-journal precheck — the tool refuses a volume whose journal is not
+clean — is what protects the old journal window, since on a small grow the
+new journal region lands inside it), after it the new layout is durable.
 Shrinking is not supported; a mounted or non-cleanly-unmounted volume is
-refused. See `man resize.briefs` for the full contract.
+refused.
+
+Additional guards from the post-ship validation round: a data-only grow
+(`--size`/whole device) of an inode-extended volume is refused, because
+region 2 of the inode table is absolutely addressed and lies in the growth
+path; `--no-grow-data` truly grows only the inode map (the target is the
+minimum that hosts the new regions — it refuses to run without `--inodes`
+and refuses `--size` as a contradiction); the allocator's free count is
+checked against the superblock before the flip, not only after; and a
+never-mounted resized volume passes fsck (the tool writes the mkfs-style
+initial checkpoint into the relocated journal window, so the window always
+carries valid magic). See `man resize.briefs` for the full contract.
 
 fuse.briefs
 -----------
 
-A FUSE bridge for BrieFS so you can mount BrieFS volumes without the commitment of loading and/or battling with a kernel module. The FUSE bridge is **read-write** (full kernel parity) but **experimental**: it implements all directory and file operations (create, mkdir, unlink, rmdir, link, symlink, mknod, rename with renameat2 EXCHANGE/WHITEOUT), extended attributes (user/trusted/security), POSIX ACLs, fileattr/chattr (FS_IOC_GETFLAGS/SETFLAGS, FS_IOC_FSGETXATTR/FSSETXATTR), fallocate (all five modes: KEEP_SIZE preallocate with unwritten extents, PUNCH_HOLE, ZERO_RANGE, COLLAPSE_RANGE, INSERT_RANGE), FITRIM and FS_IOC_{GET,SET}FSLABEL, setattr (chmod/chown/utimes/truncate), killpriv (suid/sgid + security.capability stripping), and XFS-style forced shutdown (`XFS_IOC_GOINGDOWN` — the same `LOGFLUSH`/`NOLOGFLUSH`/`DEFAULT` flags the kernel module supports, used by xfstests `src/godown` and `xfs_io -c shutdown`; after shutdown, data writes fail `EIO` and the mount reports read-only, matching the kernel's semantics). Like the kernel's `meta_shield`, it reserves B+ tree metadata for unwritten extents, so converting a preallocated block to written cannot ENOSPC on a full filesystem. It also ports the kernel journal write path to Go and replays the journal on mount, making FUSE-written volumes crash-consistent and recoverable (a crashed/dirty volume remounts with the same consistency the kernel module provides) and kernel-mountable. It has been validated across the full generic xfstests suite (793 tests; latest run 2026-09-20: 349 PASS / 33 FAIL / 0 HANG, every residual failure triaged) — see the `xfstests-fuse-status.md` document for the pass/fail record and known issues.
+A FUSE bridge for BrieFS so you can mount BrieFS volumes without the commitment of loading and/or battling with a kernel module. The FUSE bridge is **read-write** (full kernel parity) but **experimental**: it implements all directory and file operations (create, mkdir, unlink, rmdir, link, symlink, mknod, rename with renameat2 EXCHANGE/WHITEOUT), extended attributes (user/trusted/security), POSIX ACLs, fileattr/chattr (FS_IOC_GETFLAGS/SETFLAGS, FS_IOC_FSGETXATTR/FSSETXATTR), fallocate (all five modes: KEEP_SIZE preallocate with unwritten extents, PUNCH_HOLE, ZERO_RANGE, COLLAPSE_RANGE, INSERT_RANGE), FITRIM and FS_IOC_{GET,SET}FSLABEL, setattr (chmod/chown/utimes/truncate), killpriv (suid/sgid + security.capability stripping), and XFS-style forced shutdown (`XFS_IOC_GOINGDOWN` — the same `LOGFLUSH`/`NOLOGFLUSH`/`DEFAULT` flags the kernel module supports, used by xfstests `src/godown` and `xfs_io -c shutdown`; after shutdown, data writes fail `EIO` and the mount reports read-only, matching the kernel's semantics). Like the kernel's `meta_shield`, it reserves B+ tree metadata for unwritten extents, so converting a preallocated block to written cannot ENOSPC on a full filesystem. It also ports the kernel journal write path to Go and replays the journal on mount, making FUSE-written volumes crash-consistent and recoverable (a crashed/dirty volume remounts with the same consistency the kernel module provides) and kernel-mountable. The 2026-09 full-suite round closed at 349 PASS / 33 FAIL / 0 HANG with every
+residual failure triaged. In 2026-12 the bridge additionally received the
+kernel's crash-replay corruption fixes that postdated the port — the
+generic/335 trie-block exclusion set, the generic/392 pinned-root
+adopt-don't-zero, and stamp-wins xattr finals — closing the bridge-side
+classes of the kernel-fixed 335/392/455 families; the replay-oriented
+subset (003 029 030 032 321 322 547 640 475 011) now runs 11 PASS / 1 FAIL
+(the pre-existing atime gap, generic/003) / 1 not-run. A full-suite re-run
+since the backports is still pending; see the `xfstests-fuse-status.md`
+document for the complete pass/fail record and known issues.
 
 ### Mounting with `mount -t fuse.briefs`
 
@@ -138,7 +160,7 @@ USAGE:
    fuse.briefs [global options]
 
 VERSION:
-   v0.9.7
+   v0.9.8
 
 DESCRIPTION:
    Mount a BrieFS filesystem image as a FUSE filesystem.  The bridge is read-write with full kernel parity: all directory and file operations, extended attributes, chattr/fileattr, renameat2 (EXCHANGE/WHITEOUT), fallocate, setattr, and killpriv.  It ports the kernel journal to Go and replays it on mount, so FUSE-written volumes are crash-consistent and kernel-mountable.  The bridge is experimental; see xfstests-fuse-status.md for the xfstests pass/fail record.
