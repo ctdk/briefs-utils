@@ -1,3 +1,5 @@
+* Security audit - review briefs-utils code for potential security issues,
+  particularly the FUSE bridge.
 * Add more filesystem options to mkfs.briefs as they become available.
 * Implement the remaining ioctls in the FUSE bridge: the file-range
   exchange ioctls (XFS_IOC_EXCHANGE_RANGE/SWAP_RANGE and COMMIT_RANGE —
